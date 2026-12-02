@@ -61,6 +61,7 @@ The Vercel project already has the project URL and publishable key in all three 
 - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
 
 After changing environment variables, redeploy so the deployment receives them.
+
 ## Run the dashboard load test
 
 In GitHub, open **Actions → Dashboard load test → Run workflow**, choose the branch, and start the run. The same check runs on pull requests that change the benchmark or its workflow. GitHub Actions must be enabled for the repository.

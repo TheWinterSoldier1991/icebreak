@@ -133,7 +133,7 @@ export function IceBreakApp() {
     let requestNumber = 0;
     const loadBudget = async () => {
       const request = ++requestNumber;
-      const { data, error } = await supabase.rpc("budget_snapshot");
+      const { data, error } = await supabase.rpc("budget_snapshot", {}, { get: true });
       if (cancelled || request !== requestNumber) return;
       if (error || !data) {
         setMessage("Couldn’t load your budget. Please try again.");

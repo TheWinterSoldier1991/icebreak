@@ -16,26 +16,23 @@ async function prepare(index) {
   const created = await admin.auth.admin.createUser({ email, password, email_confirm: true });
   if (created.error) throw created.error;
   const client = createClient(api, key, options);
-  const { data, error } = await client.auth.signInWithPassword({ email, password });
+  const { error } = await client.auth.signInWithPassword({ email, password });
   if (error) throw error;
   const description = `QA deposit ${index}`;
   const deposited = await client.rpc("create_transaction", {
     p_amount_cents: 10000 + index, p_description: description, p_type: "income",
   });
   if (deposited.error) throw deposited.error;
-  return { token: data.session.access_token, description };
+  return { client, description };
 }
 
-async function dashboard({ token, description }) {
+async function dashboard({ client, description }) {
   const html = await fetch(app, { redirect: "error", signal: AbortSignal.timeout(30_000) });
   assert.equal(html.status, 200);
   assert.match(await html.text(), /IcebreaK/);
-  const response = await fetch(api + "/rest/v1/rpc/budget_snapshot", {
-    method: "POST", headers: { apikey: key, Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: "{}", signal: AbortSignal.timeout(30_000),
-  });
-  assert.equal(response.status, 200);
-  const budget = await response.json();
+  const { data: budget, error } = await client.rpc("budget_snapshot", {}, { get: true })
+    .abortSignal(AbortSignal.timeout(30_000));
+  if (error) throw new Error(error.message);
   assert.equal(budget.categories.length, 6);
   assert.equal(budget.transactions.length, 1);
   assert.equal(budget.transactions[0].description, description);
