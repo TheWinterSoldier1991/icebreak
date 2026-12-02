@@ -71,6 +71,6 @@ export function validateCategoryPercentages(
   if (!Number.isFinite(nextPercent) || nextPercent < 0 || nextPercent > 100) return false;
   const currentTotal = categories
     .filter((category) => category.id !== categoryId)
-    .reduce((sum, category) => sum + category.targetPercent, 0);
-  return currentTotal + nextPercent <= 100;
+    .reduce((sum, category) => sum + Math.round(100 * category.targetPercent), 0);
+  return currentTotal + Math.round(100 * nextPercent) <= 10_000;
 }

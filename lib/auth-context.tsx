@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isStrongPassword, passwordHint } from "@/lib/password";
 import type { User } from "@supabase/supabase-js";
 import { createClient, supabaseConfigured } from "@/lib/supabase/client";
 
@@ -59,6 +60,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signUp = useCallback(async (name: string, email: string, password: string) => {
     const supabase = createClient();
     if (!supabase) throw new Error("Supabase is not configured yet. Use demo mode or finish the Supabase setup.");
+    if (!name.trim()) throw new Error("Enter your name.");
+    if (!isStrongPassword(password)) throw new Error(passwordHint);
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password,

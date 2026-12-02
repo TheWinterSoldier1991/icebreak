@@ -7,6 +7,7 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    { source: "/", has: [{ type: "query", key: "code" }] },
+    { source: "/", has: [{ type: "host", value: "icebreak-(?!ten\\.vercel\\.app$).+\\.vercel\\.app" }] },
   ],
 };

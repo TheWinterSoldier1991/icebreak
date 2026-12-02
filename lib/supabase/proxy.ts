@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 export async function updateSession(request: NextRequest) {
   // Keep PKCE verifier and session cookies on the same production origin.
-  if (request.nextUrl.hostname.endsWith(".vercel.app") && request.nextUrl.hostname !== "icebreak-ten.vercel.app") {
+  if (process.env.VERCEL_ENV !== "preview" && request.nextUrl.hostname.endsWith(".vercel.app") && request.nextUrl.hostname !== "icebreak-ten.vercel.app") {
     const canonical = new URL(request.nextUrl.pathname + request.nextUrl.search, "https://icebreak-ten.vercel.app");
     return NextResponse.redirect(canonical);
   }

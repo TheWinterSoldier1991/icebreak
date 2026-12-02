@@ -61,3 +61,10 @@ The Vercel project already has the project URL and publishable key in all three 
 - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
 
 After changing environment variables, redeploy so the deployment receives them.
+## Run the dashboard load test
+
+In GitHub, open **Actions → Dashboard load test → Run workflow**, choose the branch, and start the run. The same check runs on pull requests that change the benchmark or its workflow. GitHub Actions must be enabled for the repository.
+
+The job starts the production Next.js build and a disposable local Supabase stack on one GitHub-hosted runner. It applies the repository migrations and prepares 500 confirmed synthetic accounts, each with six categories and its own deposit. It then launches 500 concurrent page reads. Each user fetches the page HTML and reads their own budget through the authenticated Supabase API. The job verifies the user's deposit, reports the success count, total time, and p95, and fails if any user sees incorrect data or the batch takes five seconds or longer.
+
+Account preparation is outside the timed interval. Results measure HTTP delivery and budget reads. Browser rendering and network latency to the deployed Vercel and Supabase regions require a separate hosted browser test. The job uses local credentials generated on the runner. All test data is discarded when the job ends. GitHub's normal Actions usage and billing settings apply.

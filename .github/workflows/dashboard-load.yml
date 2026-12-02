@@ -1,0 +1,43 @@
+name: Dashboard load test
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/dashboard-load.yml
+      - scripts/dashboard-load.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.0
+      - run: npm ci
+      - name: Start disposable Supabase
+        run: |
+          printf '\n[auth.rate_limit]\nsign_in_sign_ups = 2000\n' >> supabase/config.toml
+          supabase start
+          supabase status -o env > "$RUNNER_TEMP/icebreak-local.env"
+      - name: Build and benchmark 500 signed-in budgets
+        shell: bash
+        run: |
+          set -a
+          source "$RUNNER_TEMP/icebreak-local.env"
+          set +a
+          export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$ANON_KEY"
+          npm run build
+          npm run start -- --hostname 127.0.0.1 --port 3187 > "$RUNNER_TEMP/icebreak-next.log" 2>&1 &
+          curl --fail --retry 15 --retry-connrefused --retry-delay 1 --silent --output /dev/null http://127.0.0.1:3187/
+          node scripts/dashboard-load.mjs
