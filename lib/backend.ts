@@ -1,6 +1,6 @@
 import { createClient } from "@/lib/supabase/client";
 
-type BackendOperation = "createTransaction" | "createCategory" | "createGoal" | "contributeToGoal";
+type BackendOperation = "createTransaction" | "createCategory" | "createGoal" | "contributeToGoal" | "updateCategory" | "removeBudgetItem";
 
 export async function callBackend<TInput extends object, TOutput>(name: BackendOperation, data: TInput): Promise<TOutput> {
   const supabase = createClient();
@@ -27,6 +27,18 @@ export async function callBackend<TInput extends object, TOutput>(name: BackendO
       });
       break;
     }
+    case "updateCategory": {
+      const input = data as { id: string; name: string; targetPercent: number; kind: string };
+      result = await supabase.rpc("update_category", {
+        p_id: input.id, p_name: input.name, p_percent: input.targetPercent, p_kind: input.kind,
+      });
+      break;
+    }
+    case "removeBudgetItem": {
+      const input = data as { id: string; kind: "category" | "goal" };
+      result = await supabase.rpc("remove_budget_item", { p_id: input.id, p_kind: input.kind });
+      break;
+    }
     case "createGoal": {
       const input = data as { name: string; targetCents: number; due: string };
       result = await supabase.rpc("create_goal", {
@@ -46,6 +58,6 @@ export async function callBackend<TInput extends object, TOutput>(name: BackendO
     }
   }
 
-  if (result.error) throw result.error;
+  if (result.error) throw new Error(result.error.message);
   return result.data as TOutput;
 }

@@ -1,7 +1,11 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
-import { IceBreakApp } from "@/components/icebreak-app";
+import dynamic from "next/dynamic";
+import { passwordHint } from "@/lib/password";
 import { useAuth } from "@/lib/auth-context";
+
+const IceBreakApp = dynamic(() => import("@/components/icebreak-app").then(module => module.IceBreakApp));
+
 export default function HomePage() {
   const { user, ready, configured, signIn, signUp } = useAuth();
   const [signup, setSignup] = useState(false);
@@ -45,7 +49,8 @@ export default function HomePage() {
         <form className="modal-form" onSubmit={submit}>
           {signup && <label>Your name<input name="name" autoComplete="name" maxLength={80} required disabled={busy}/></label>}
           <label>Email<input name="email" type="email" autoComplete="email" required disabled={busy}/></label>
-          <label>Password<input name="password" type="password" minLength={6} autoComplete={signup ? "new-password" : "current-password"} required disabled={busy}/></label>
+          <label>Password<input name="password" type="password" minLength={signup ? 8 : undefined} aria-describedby={signup ? "password-rules" : undefined} autoComplete={signup ? "new-password" : "current-password"} required disabled={busy}/></label>
+{signup && <small id="password-rules">{passwordHint}</small>}
           {error && <p className="form-error" role="alert">{error}</p>}
           <button className="primary-button modal-submit" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
         </form>

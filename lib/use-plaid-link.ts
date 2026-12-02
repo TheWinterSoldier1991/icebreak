@@ -1,13 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { callPlaid } from "@/lib/plaid";
+import { useEffect, useRef, useState } from "react";
 
 type PlaidHandler = { open: () => void; exit: (options?: { force?: boolean }) => void; destroy: () => void };
-type PlaidLinkOptions = {
-  token: string | null;
-  onSuccess: (publicToken: string) => void;
-};
-
 declare global {
   interface Window {
     Plaid?: {
@@ -31,8 +27,9 @@ function loadPlaidScript() {
     script.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
     script.async = true;
     script.dataset.icebreakPlaid = "true";
-    script.onload = () => window.Plaid ? resolve() : reject(new Error("Plaid Link did not initialize."));
+    script.onload = () => window.Plaid ? resolve() : script.onerror?.(new Event("error"));
     script.onerror = () => {
+      script.remove();
       plaidScriptPromise = null;
       reject(new Error("Could not load Plaid Link. Check your network and try again."));
     };
@@ -41,36 +38,62 @@ function loadPlaidScript() {
   return plaidScriptPromise;
 }
 
-export function usePlaidLink({ token, onSuccess }: PlaidLinkOptions) {
-  const [ready, setReady] = useState(false);
+export function usePlaidLink(active: boolean, onSuccess: (token: string) => Promise<void>, onError: (message: string) => void) {
+  const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  const running = useRef(false);
   const handler = useRef<PlaidHandler | null>(null);
-  const onSuccessRef = useRef(onSuccess);
-
-  useEffect(() => { onSuccessRef.current = onSuccess; }, [onSuccess]);
 
   useEffect(() => {
-    let active = true;
-    handler.current?.destroy();
-    handler.current = null;
-    setReady(false);
-    if (!token) return () => { active = false; };
-
-    void loadPlaidScript().then(() => {
-      if (!active || !window.Plaid) return;
-      handler.current = window.Plaid.create({
-        token,
-        onSuccess: (publicToken) => { void onSuccessRef.current(publicToken); },
-      });
-      setReady(true);
-    }).catch(() => setReady(false));
-
+    setBusy(false);
     return () => {
-      active = false;
+      generation.current++;
+      running.current = false;
       handler.current?.destroy();
       handler.current = null;
     };
-  }, [token]);
+  }, [active]);
 
-  const open = useCallback(() => handler.current?.open(), []);
-  return { ready, open };
+  async function open() {
+    if (!active || running.current) return;
+    const attempt = ++generation.current;
+    running.current = true;
+    setBusy(true);
+    function finish() {
+      if (generation.current !== attempt) return;
+      generation.current++;
+      running.current = false;
+      setBusy(false);
+      handler.current?.destroy();
+      handler.current = null;
+    }
+    try {
+      const [result] = await Promise.all([
+        callPlaid<{ linkToken: string }>("create_link_token"),
+        loadPlaidScript(),
+      ]);
+      if (generation.current !== attempt) return;
+      if (!window.Plaid) throw new Error("Plaid Link did not initialize.");
+      handler.current = window.Plaid.create({
+        token: result.linkToken,
+        onSuccess: async token => {
+          if (generation.current !== attempt) return;
+          try { await onSuccess(token); }
+          catch (error) { onError(error instanceof Error ? error.message : "Could not finish connecting your bank."); }
+          finally { finish(); }
+        },
+        onExit: error => {
+          if (generation.current !== attempt) return;
+          if (error) onError("Plaid Link closed with an error. Try opening it again.");
+          finish();
+        },
+      });
+      handler.current.open();
+    } catch (error) {
+      if (generation.current !== attempt) return;
+      onError(error instanceof Error ? error.message : "Could not open Plaid Link.");
+      finish();
+    }
+  }
+  return { open, busy };
 }

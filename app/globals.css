@@ -199,6 +199,7 @@ h1, h2, h3, p { margin-top: 0; }
 .category-total-track span { height: 100%; display: block; border-radius: inherit; background: #72917a; }
 .all-category-list { border-top: 1px solid #eef1ee; }
 .all-category-row { min-height: 68px; display: grid; grid-template-columns: 38px minmax(140px, 1fr) minmax(120px, .8fr) minmax(100px, .5fr); align-items: center; gap: 13px; padding: 9px 8px; border-bottom: 1px solid #f0f3f0; }
+.budget-item-actions { grid-column: 2 / -1; display: flex; gap: 16px; }
 .all-category-name, .all-category-balance { display: grid; gap: 4px; }
 .all-category-name strong, .all-category-balance strong { color: #59675f; font-size: calc(10px + 2pt); }
 .all-category-name span, .all-category-balance small { color: #a0a9a2; font-size: calc(8px + 2pt); }

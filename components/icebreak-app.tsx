@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { usePlaidLink } from "@/lib/use-plaid-link";
 import { callBackend } from "@/lib/backend";
 import { callPlaid } from "@/lib/plaid";
+import { passwordHint } from "@/lib/password";
 import { useAuth } from "@/lib/auth-context";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -23,9 +24,17 @@ type Transaction = {
   type: "income" | "expense";
   date: Date;
   pending?: boolean;
+  removedCategoryName?: string | null;
 };
 type Goal = { id: string; name: string; targetCents: number; savedCents: number; due: string };
-type Modal = "transaction" | "goal" | "contribution" | "category" | "connect" | "signin" | null;
+type BudgetSnapshot = {
+  unallocatedCents: number;
+  bankConnected: boolean;
+  categories: BudgetCategory[];
+  goals: Goal[];
+  transactions: (Omit<Transaction, "date"> & { date: string })[];
+};
+type Modal = "transaction" | "goal" | "contribution" | "category" | "connect" | "signin" | "remove" | null;
 
 const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 
@@ -78,9 +87,11 @@ export function IceBreakApp() {
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signup");
   const [authBusy, setAuthBusy] = useState(false);
   const [selectedGoalId, setSelectedGoalId] = useState("");
-  const [plaidLinkToken, setPlaidLinkToken] = useState<string | null>(null);
-  const [openPlaidAfterReady, setOpenPlaidAfterReady] = useState(false);
-  const [bankConnected, setBankConnected] = useState(false);
+  const [bankConnected, setBankConnected] = useState<boolean | null>(null);
+  const [editingCategory, setEditingCategory] = useState<BudgetCategory | null>(null);
+  const [removal, setRemoval] = useState<{ id: string; name: string; kind: "category" | "goal"; cents: number } | null>(null);
+  const refresh = useRef<() => void>(() => {});
+  const [expenseDraft, setExpenseDraft] = useState({ amount: "", type: "expense", categoryId: "available" });
   const [syncingBank, setSyncingBank] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
 
@@ -119,54 +130,23 @@ export function IceBreakApp() {
     let cancelled = false;
     let refreshTimer: number | undefined;
 
+    let requestNumber = 0;
     const loadBudget = async () => {
-      const [profileResult, categoryResult, transactionResult, goalResult] = await Promise.all([
-        supabase.from("profiles").select("unallocated_cents").eq("id", user.id).maybeSingle(),
-        supabase.from("categories").select("id,name,icon,color,target_percent,target_cents,spent_cents,balance_cents,kind").eq("user_id", user.id).order("created_at").order("id"),
-        supabase.from("transactions").select("id,description,category_id,amount_cents,type,pending,created_at").eq("user_id", user.id).order("created_at", { ascending: false }).limit(200),
-        supabase.from("goals").select("id,name,target_cents,saved_cents,due").eq("user_id", user.id).order("created_at").order("id"),
-      ]);
-
-      const failure = profileResult.error || categoryResult.error || transactionResult.error || goalResult.error;
-      if (failure) {
-        if (!cancelled) setMessage("Couldn’t load your budget. Check the Supabase migration and row security setup.");
+      const request = ++requestNumber;
+      const { data, error } = await supabase.rpc("budget_snapshot", {}, { get: true });
+      if (cancelled || request !== requestNumber) return;
+      if (error || !data) {
+        setMessage("Couldn’t load your budget. Please try again.");
         return;
       }
-      if (!profileResult.data) {
-        if (!cancelled) setMessage("Your Supabase budget profile is not ready. Apply the migration and sign in again.");
-        return;
-      }
-      if (cancelled) return;
-
-      setUnallocatedCents(profileResult.data?.unallocated_cents ?? 0);
-      setCategories((categoryResult.data ?? []).map((item) => ({
-        id: item.id,
-        name: item.name,
-        icon: item.icon || "◦",
-        color: item.color || "#537f72",
-        targetPercent: Number(item.target_percent) || 0,
-        targetCents: Number(item.target_cents) || 0,
-        spentCents: Number(item.spent_cents) || 0,
-        balanceCents: Number(item.balance_cents) || 0,
-        kind: item.kind === "savings" ? "savings" : "spending",
-      })));
-      setTransactions((transactionResult.data ?? []).map((item) => ({
-        id: item.id,
-        description: item.description || "Transaction",
-        categoryId: item.category_id || "available",
-        amountCents: Number(item.amount_cents) || 0,
-        type: item.type === "income" ? "income" : "expense",
-        date: item.created_at ? new Date(item.created_at) : new Date(),
-        pending: Boolean(item.pending),
-      })));
-      setGoals((goalResult.data ?? []).map((item) => ({
-        id: item.id,
-        name: item.name,
-        targetCents: Number(item.target_cents) || 0,
-        savedCents: Number(item.saved_cents) || 0,
-        due: item.due || "No date",
-      })));
+      const snapshot: BudgetSnapshot = data;
+      setUnallocatedCents(snapshot.unallocatedCents);
+      setBankConnected(snapshot.bankConnected);
+      setCategories(snapshot.categories);
+      setGoals(snapshot.goals);
+      setTransactions(snapshot.transactions.map(t => ({ ...t, date: new Date(t.date) })));
     };
+    refresh.current = () => { void loadBudget(); };
 
     const scheduleRefresh = () => {
       if (refreshTimer) window.clearTimeout(refreshTimer);
@@ -181,38 +161,20 @@ export function IceBreakApp() {
       .on("postgres_changes", { event: "*", schema: "public", table: "goals", filter: `user_id=eq.${user.id}` }, scheduleRefresh)
       .subscribe();
 
-    void callPlaid<{ connected: boolean }>("status")
-      .then((status) => { if (!cancelled) setBankConnected(status.connected); })
-      .catch(() => { if (!cancelled) setBankConnected(false); });
-
     return () => {
       cancelled = true;
+      refresh.current = () => {};
       if (refreshTimer) window.clearTimeout(refreshTimer);
       void supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [user?.id]);
 
-  const plaidHandler = usePlaidLink({
-    token: plaidLinkToken,
-    onSuccess: async (publicToken) => {
-      try {
-        await callPlaid("exchange_public_token", { publicToken });
-        setBankConnected(true);
-        const result = await callPlaid<{ imported: number }>("sync_transactions");
-        setModal(null);
-        setMessage(`Bank connected. Imported ${result.imported} transactions.`);
-      } catch (error) {
-        setFormError(error instanceof Error ? error.message : "Could not finish connecting this bank.");
-      }
-    },
-  });
-
-  useEffect(() => {
-    if (openPlaidAfterReady && plaidHandler.ready) {
-      setOpenPlaidAfterReady(false);
-      plaidHandler.open();
-    }
-  }, [openPlaidAfterReady, plaidHandler.ready, plaidHandler.open]);
+  const plaidHandler = usePlaidLink(modal === "connect" && bankConnected === false, async publicToken => {
+    await callPlaid("exchange_public_token", { publicToken });
+    setBankConnected(true);
+    await syncBankTransactions();
+    refresh.current();
+  }, setFormError);
 
   const monthTransactions = useMemo(
     () => transactions.filter((transaction) => transaction.date >= startOfMonth),
@@ -235,7 +197,24 @@ export function IceBreakApp() {
   const profileName = (typeof user?.user_metadata?.full_name === "string" ? user.user_metadata.full_name : "") || user?.email?.split("@")[0] || "Student account";
   const profileInitials = profileName.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "IB";
 
+  const overdrawn = [
+    { name: "Safe to Spend", balanceCents: unallocatedCents },
+    ...categories,
+  ].filter(item => item.balanceCents < 0);
+  const budgetAlert = overdrawn.map(item =>
+    item.name + " is over budget by " + formatMoney(-item.balanceCents) + "."
+  ).join(" ");
+  const expenseSource = expenseDraft.categoryId === "available"
+    ? { name: "Safe to Spend", balanceCents: unallocatedCents }
+    : categories.find(item => item.id === expenseDraft.categoryId);
+  const draftCents = parseMoneyToCents(expenseDraft.amount);
+  const exceedsBalance = expenseDraft.type === "expense" && draftCents !== null
+    && expenseSource && draftCents > expenseSource.balanceCents;
+
   function openModal(next: Modal) {
+    if (next === "transaction") setExpenseDraft({ amount: "", type: "expense", categoryId: "available" });
+    setEditingCategory(null);
+    setRemoval(null);
     setFormError("");
     setModal(next);
   }
@@ -252,9 +231,14 @@ export function IceBreakApp() {
       return;
     }
 
+    if (exceedsBalance) {
+      setFormError("Choose an amount within the available balance.");
+      return;
+    }
     if (user) {
       try {
         await callBackend("createTransaction", { amountCents, description, type, categoryId });
+        refresh.current();
         setModal(null);
         setMessage(type === "income" ? "Deposit split across your categories." : "Transaction added to your budget.");
       } catch (error) {
@@ -309,9 +293,14 @@ export function IceBreakApp() {
       return;
     }
     const date = String(form.get("due") ?? "").trim();
+    if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < new Date().toISOString().slice(0, 10))) {
+      setFormError("Choose today or a later date (UTC).");
+      return;
+    }
     if (user) {
       try {
         await callBackend("createGoal", { name, targetCents, due: date });
+        refresh.current();
         setModal(null);
         setMessage("Your savings goal is ready.");
       } catch (error) {
@@ -339,6 +328,7 @@ export function IceBreakApp() {
     if (user) {
       try {
         await callBackend("contributeToGoal", { goalId: goal.id, amountCents });
+        refresh.current();
         setModal(null);
         setMessage("Your goal moved a little closer.");
       } catch (error) {
@@ -362,18 +352,28 @@ export function IceBreakApp() {
     const name = String(form.get("name") ?? "").trim();
     const targetPercent = Number(form.get("percentage"));
     const kind = String(form.get("kind")) as BudgetCategory["kind"];
-    if (!name || !validateCategoryPercentages(categories, null, targetPercent)) {
+    if (!name || !validateCategoryPercentages(categories, editingCategory?.id ?? null, targetPercent)) {
       setFormError("Use a name and a percentage that keeps your total at 100% or less.");
       return;
     }
     if (user) {
       try {
-        await callBackend("createCategory", { name, targetPercent, kind });
+        if (editingCategory) {
+          await callBackend("updateCategory", { id: editingCategory.id, name, targetPercent, kind });
+        } else {
+          await callBackend("createCategory", { name, targetPercent, kind });
+        }
+        refresh.current();
         setModal(null);
-        setMessage("Category added. Your percentage total is still within 100%.");
+        setMessage(editingCategory ? "Category updated." : "Category added.");
       } catch (error) {
         setFormError(error instanceof Error ? error.message : "Could not add this category.");
       }
+      return;
+    }
+    if (editingCategory) {
+      setCategories(current => current.map(c => c.id === editingCategory.id ? { ...c, name, targetPercent, kind } : c));
+      setModal(null);
       return;
     }
     const id = crypto.randomUUID();
@@ -386,6 +386,29 @@ export function IceBreakApp() {
     }]);
     setModal(null);
     setMessage("Category added. Your percentage total is still within 100%.");
+  }
+
+  async function removeItem() {
+    if (!removal) return;
+    try {
+      if (user) {
+        await callBackend("removeBudgetItem", { id: removal.id, kind: removal.kind });
+        refresh.current();
+      } else {
+        if (removal.kind === "category") {
+          setCategories(current => current.filter(c => c.id !== removal.id));
+          setTransactions(current => current.map(t => t.categoryId === removal.id
+            ? { ...t, categoryId: "available", removedCategoryName: removal.name } : t));
+        } else {
+          setGoals(current => current.filter(g => g.id !== removal.id));
+        }
+        setUnallocatedCents(current => current + removal.cents);
+      }
+      setModal(null);
+      setMessage(removal.name + " removed.");
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Could not remove this item.");
+    }
   }
 
   async function handleAuth(event: FormEvent<HTMLFormElement>) {
@@ -411,29 +434,13 @@ export function IceBreakApp() {
     }
   }
 
-  async function handleConnectBank() {
-    if (!user) {
-      setAuthMode("signin");
-      setModal("signin");
-      setFormError("Sign in before linking a bank account.");
-      return;
-    }
-    try {
-      setFormError("");
-      const result = await callPlaid<{ linkToken: string }>("create_link_token");
-      setPlaidLinkToken(result.linkToken);
-      setOpenPlaidAfterReady(true);
-    } catch (error) {
-      setFormError(error instanceof Error ? error.message : "Could not start Plaid Link. Check the Plaid setup guide.");
-    }
-  }
-
   async function syncBankTransactions() {
     setSyncingBank(true);
     setFormError("");
     try {
       const result = await callPlaid<{ imported: number }>("sync_transactions");
       setModal(null);
+      refresh.current();
       setMessage(`Bank activity synced. ${result.imported} new transactions imported.`);
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "Could not sync bank activity.");
@@ -488,7 +495,7 @@ export function IceBreakApp() {
           <div className="topbar-actions">
             <span className="demo-pill"><span className="demo-dot" /> {user ? "Your workspace" : "Demo workspace"}</span>
             <button className="theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${darkMode ? "light" : "dark"} mode`} aria-pressed={darkMode} title={`Switch to ${darkMode ? "light" : "dark"} mode`}><span aria-hidden="true">{darkMode ? "☀" : "☾"}</span><span className="theme-toggle-label">{darkMode ? "Light" : "Dark"}</span></button>
-            <button className="icon-button notification-button" aria-label="Notifications" onClick={() => setMessage("You’re all caught up.")}><Icon>♧</Icon><span className="notification-dot" /></button>
+            <button className="icon-button notification-button" aria-label="Notifications" onClick={() => setMessage(budgetAlert || "You’re all caught up.")}><Icon>♧</Icon>{budgetAlert && <span className="notification-dot" />}</button>
             {user
               ? <button className="topbar-signin" onClick={() => void signOutUser()}>Sign out <span>↗</span></button>
               : <button className="topbar-signin" onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Sign in <span>↗</span></button>}
@@ -502,16 +509,19 @@ export function IceBreakApp() {
               <h1>{heroTitle.title}</h1>
               <p>{heroTitle.subtitle}</p>
             </div>
-            <button className="connect-button" onClick={() => { setFormError(""); openModal("connect"); }}><span>＋</span> Connect bank</button>
+            {bankConnected !== null && <button className="connect-button" onClick={() => openModal("connect")}>
+              {bankConnected ? "Sync bank" : "＋ Connect bank"}
+            </button>}
           </div>
 
+          {budgetAlert && <p role="alert" className="form-error">{budgetAlert}</p>}
           {!user && <div className="demo-notice"><span className="notice-icon">i</span><span>{configured ? "Sample numbers are for preview only. Create an account to save your own budget." : "Demo mode is on. Configure Supabase to create an account and sync your budget."}</span><button onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Set up account <span>↗</span></button></div>}
 
           {section === "overview" && (
             <>
               <section className="overview-grid">
                 <article className="safe-card">
-                  <div className="safe-card-top"><span className="safe-label">SAFE TO SPEND</span><span className="safe-badge"><span>✦</span> Looking good</span></div>
+                  <div className="safe-card-top"><span className="safe-label">SAFE TO SPEND</span><span className="safe-badge"><span>✦</span> {availableCents < 0 ? "Over budget" : "Looking good"}</span></div>
                   <div className="safe-amount">{formatMoney(availableCents)}</div>
                   <p className="safe-explainer">After your category plans, you have this much room to breathe.</p>
                   <div className="safe-progress"><span style={{ width: `${Math.max(12, Math.min(100, Math.round(availableCents / Math.max(plannedCents, 1) * 100)))}%` }} /></div>
@@ -590,17 +600,22 @@ export function IceBreakApp() {
 
           {section === "categories" && <section className="panel full-panel"><div className="panel-heading"><div><h2>Category plan</h2><p>{percentageTotal}% of deposits allocated · {100 - percentageTotal}% left flexible</p></div><button className="primary-button small-primary" onClick={() => openModal("category")}>＋ Add category</button></div>
             <div className="category-total-strip"><span>Combined percentage</span><strong className={percentageTotal > 100 ? "danger-text" : ""}>{percentageTotal}% <small>/ 100%</small></strong><div className="category-total-track"><span style={{ width: `${Math.min(percentageTotal, 100)}%` }} /></div></div>
-            <div className="all-category-list">{visibleCategories.map((category) => <div className="all-category-row" key={category.id}><div className="category-symbol" style={{ color: category.color, backgroundColor: `${category.color}18` }}>{category.icon}</div><div className="all-category-name"><strong>{category.name}</strong><span>{category.kind === "savings" ? "Savings envelope" : "Spending category"}</span></div><div className="all-category-percent">{category.targetPercent}%<small> of each deposit</small></div><div className="all-category-balance"><strong>{formatMoney(category.balanceCents)}</strong><small>remaining</small></div></div>)}</div>
+            <div className="all-category-list">{visibleCategories.map((category) => <div className="all-category-row" key={category.id}><div className="category-symbol" style={{ color: category.color, backgroundColor: `${category.color}18` }}>{category.icon}</div><div className="all-category-name"><strong>{category.name}</strong><span>{category.kind === "savings" ? "Savings envelope" : "Spending category"}</span></div><div className="all-category-percent">{category.targetPercent}%<small> of each deposit</small></div><div className="all-category-balance"><strong>{formatMoney(category.balanceCents)}</strong><small>remaining</small></div>
+              <div className="budget-item-actions">
+                <button className="text-link" onClick={() => { openModal("category"); setEditingCategory(category); }}>Edit</button>
+                <button className="text-link" onClick={() => { openModal("remove"); setRemoval({ id: category.id, name: category.name, kind: "category", cents: category.balanceCents }); }}>Remove</button>
+              </div></div>)}</div>
             <div className="footnote-box"><span>✦</span> We split deposits to the cent. If your categories use less than 100%, the rest stays in Safe to Spend.</div>
           </section>}
 
-          {section === "goals" && <section className="goals-page"><div className="goals-page-heading"><div><span className="eyebrow">MAKE ROOM FOR WHAT MATTERS</span><h2>Your savings goals</h2></div><button className="primary-button" onClick={() => openModal("goal")}>＋ New goal</button></div><div className="goals-card-grid">{goals.map((goal, index) => <article className="goal-card" key={goal.id}><div className={`goal-card-art goal-card-art-${index % 3}`}><span>{index % 2 === 0 ? "✳" : "✦"}</span><i>✧</i></div><div className="goal-card-body"><span className="goal-due">TARGET · {goal.due}</span><h3>{goal.name}</h3><div className="goal-card-amount"><strong>{formatMoney(goal.savedCents)}</strong><span>of {formatMoney(goal.targetCents)}</span></div><div className="goal-progress goal-progress-large"><span style={{ width: `${Math.min(100, goal.savedCents / goal.targetCents * 100)}%` }} /></div><div className="goal-card-foot"><span>{Math.round(goal.savedCents / goal.targetCents * 100)}% there</span><button onClick={() => { setSelectedGoalId(goal.id); openModal("contribution"); }}>Add money <span>↗</span></button></div></div></article>)}<button className="new-goal-card" onClick={() => openModal("goal")}><span className="new-goal-plus">＋</span><strong>What are you saving for?</strong><small>Start with a little idea.</small></button></div></section>}
+          {section === "goals" && <section className="goals-page"><div className="goals-page-heading"><div><span className="eyebrow">MAKE ROOM FOR WHAT MATTERS</span><h2>Your savings goals</h2></div><button className="primary-button" onClick={() => openModal("goal")}>＋ New goal</button></div><div className="goals-card-grid">{goals.map((goal, index) => <article className="goal-card" key={goal.id}><div className={`goal-card-art goal-card-art-${index % 3}`}><span>{index % 2 === 0 ? "✳" : "✦"}</span><i>✧</i></div><div className="goal-card-body"><span className="goal-due">TARGET · {goal.due}</span><h3>{goal.name}</h3><div className="goal-card-amount"><strong>{formatMoney(goal.savedCents)}</strong><span>of {formatMoney(goal.targetCents)}</span></div><div className="goal-progress goal-progress-large"><span style={{ width: `${Math.min(100, goal.savedCents / goal.targetCents * 100)}%` }} /></div><div className="goal-card-foot"><span>{Math.round(goal.savedCents / goal.targetCents * 100)}% there</span><button onClick={() => { setSelectedGoalId(goal.id); openModal("contribution"); }}>Add money <span>↗</span></button>
+              <button onClick={() => { openModal("remove"); setRemoval({ id: goal.id, name: goal.name, kind: "goal", cents: goal.savedCents }); }}>Remove</button></div></div></article>)}<button className="new-goal-card" onClick={() => openModal("goal")}><span className="new-goal-plus">＋</span><strong>What are you saving for?</strong><small>Start with a little idea.</small></button></div></section>}
 
           {section === "trends" && <section className="trends-grid"><article className="panel chart-panel"><div className="panel-heading"><div><h2>Spending over time</h2><p>Monthly totals from your recent activity.</p></div><button className="period-select">Last 6 months <span>⌄</span></button></div><div className="chart-legend"><span><i className="legend-spend" /> Spending</span><span><i className="legend-income" /> Income</span></div><div className="bar-chart"><div className="chart-axis"><span>$4k</span><span>$3k</span><span>$2k</span><span>$1k</span><span>$0</span></div><div className="chart-plot"><div className="chart-grid-lines"><i /><i /><i /><i /><i /></div>{[{m:"May",s:46,i:72},{m:"Jun",s:55,i:84},{m:"Jul",s:43,i:65},{m:"Aug",s:64,i:90},{m:"Sep",s:52,i:76},{m:"Oct",s:40,i:62}].map((item)=><div className="chart-month" key={item.m}><div className="chart-bars"><i style={{height:`${item.s}%`}}/><i style={{height:`${item.i}%`}}/></div><span>{item.m}</span></div>)}</div></div><div className="chart-callout"><span>✦</span><div><strong>Nice balance this month.</strong><p>You’ve spent {formatMoney(monthSpent)} so far, while keeping your categories on track.</p></div></div></article><article className="panel insight-panel"><div className="insight-spark">✦</div><span className="eyebrow">A LITTLE INSIGHT</span><h2>Your plan has a nice bit of breathing room.</h2><p>You’ve set aside {percentageTotal}% of your deposits. Keeping a portion flexible can help with the little surprises student life brings.</p><button className="text-link" onClick={() => chooseSection("categories")}>Review your plan <span>↗</span></button></article></section>}
 
           {section === "settings" && <section className="settings-grid">
             <article className="panel settings-panel"><div className="panel-heading"><div><h2>Profile</h2><p>Basic account details.</p></div></div><div className="settings-profile"><div className="avatar avatar-large">{profileInitials}</div><div><strong>{profileName}</strong><span>{user ? "Student account" : "Demo student account"}</span></div></div><div className="settings-field"><span>Email</span><strong>{user?.email || "Sign in to add your email"}</strong></div><div className="settings-field"><span>Currency</span><strong>USD · US Dollar</strong></div>
-              <button className="primary-button settings-connect" onClick={() => { setFormError(""); openModal("connect"); }}>{bankConnected ? "Bank connected · sync" : "Connect a bank"} <span>↗</span></button>
+              <button disabled={bankConnected === null} className="primary-button settings-connect" onClick={() => openModal("connect")}>{bankConnected === null ? "Checking bank connection…" : bankConnected ? "Bank connected · sync" : "Connect a bank"} <span>↗</span></button>
             </article>
             <article className="panel settings-panel"><div className="panel-heading"><div><h2>Privacy & security</h2><p>Your financial data belongs to you.</p></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>Private by default</strong><small>Only your account can read its budget; budget changes are validated by database functions and row-level security.</small></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>Bank details stay protected</strong><small>Plaid access tokens are server-side only and cannot be read by the client.</small></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>30-minute idle sign-out</strong><small>You will be signed out after 30 minutes without activity.</small></div></div><button className="primary-button settings-connect" onClick={() => user ? void signOutUser() : (setAuthMode("signup"), openModal("signin"))}>{user ? "Sign out" : "Create your account"} <span>↗</span></button></article>
           </section>}
@@ -611,12 +626,19 @@ export function IceBreakApp() {
 
       {message && <div role="status" className="toast"><span>✓</span>{message}<button onClick={() => setMessage("")} aria-label="Dismiss">×</button></div>}
       {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><button className="modal-close" onClick={() => setModal(null)} aria-label="Close dialog">×</button>
-        {modal === "transaction" && <><span className="modal-kicker">BUDGET UPDATE</span><h2 id="modal-title">Add a transaction</h2><p className="modal-description">Keep your plan up to date, one step at a time.</p><form onSubmit={handleTransaction} className="modal-form"><label>What was it for?<input name="description" autoFocus placeholder="e.g. Coffee with a friend" maxLength={80} required /></label><div className="form-row"><label>Amount<input name="amount" inputMode="decimal" placeholder="0.00" required /></label><label>Type<select name="type"><option value="expense">Expense</option><option value="income">Income / deposit</option></select></label></div><label>Category<select name="categoryId"><option value="available">Safe to Spend</option>{categories.map((category)=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Save transaction <span>↗</span></button></form></>}
-        {modal === "goal" && <><span className="modal-kicker">A THING TO LOOK FORWARD TO</span><h2 id="modal-title">Start a savings goal</h2><p className="modal-description">Give your next big thing a name and a number.</p><form onSubmit={handleGoal} className="modal-form"><label>Goal name<input name="name" autoFocus placeholder="e.g. New laptop" maxLength={50} required /></label><div className="form-row"><label>Target amount<input name="target" inputMode="decimal" placeholder="0.00" required /></label><label>Target date <span className="optional-label">optional</span><input name="due" placeholder="e.g. May 2027" maxLength={24} /></label></div>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Create goal <span>↗</span></button></form></>}
-        {modal === "category" && <><span className="modal-kicker">MAKE YOUR PLAN YOURS</span><h2 id="modal-title">Add a category</h2><p className="modal-description">Choose a slice of each deposit for this part of your life.</p><form onSubmit={handleCategory} className="modal-form"><label>Category name<input name="name" autoFocus placeholder="e.g. Textbooks" maxLength={40} required /></label><div className="form-row"><label>Percentage of income<input name="percentage" type="number" min="0" max="100" step="1" placeholder="10" required /></label><label>Kind<select name="kind"><option value="spending">Spending</option><option value="savings">Savings</option></select></label></div><p className="form-helper">Currently allocated: {percentageTotal}% of 100%.</p>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Add category <span>↗</span></button></form></>}
+        {modal === "remove" && removal && <>
+          <h2 id="modal-title">Remove {removal.name}?</h2>
+          <p>The balance of {formatMoney(removal.cents)} will move to Safe to Spend. Your transaction history will be kept.</p>
+          {formError && <p role="alert" className="form-error">{formError}</p>}
+          <button className="primary-button modal-submit" onClick={removeItem}>Remove {removal.kind}</button>
+          <button className="text-link" onClick={() => setModal(null)}>Cancel</button>
+        </>}
+        {modal === "transaction" && <><span className="modal-kicker">BUDGET UPDATE</span><h2 id="modal-title">Add a transaction</h2><p className="modal-description">Keep your plan up to date, one step at a time.</p><form onSubmit={handleTransaction} className="modal-form"><label>What was it for?<input name="description" autoFocus placeholder="e.g. Coffee with a friend" maxLength={80} required /></label><div className="form-row"><label>Amount<input name="amount" inputMode="decimal" value={expenseDraft.amount} onChange={e => setExpenseDraft({ ...expenseDraft, amount: e.target.value })} placeholder="0.00" required /></label><label>Type<select name="type" value={expenseDraft.type} onChange={e => setExpenseDraft({ ...expenseDraft, type: e.target.value })}><option value="expense">Expense</option><option value="income">Income / deposit</option></select></label></div><label>Category<select name="categoryId" value={expenseDraft.categoryId} onChange={e => setExpenseDraft({ ...expenseDraft, categoryId: e.target.value })}><option value="available">Safe to Spend</option>{categories.map((category)=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>{exceedsBalance && <p role="alert" className="form-error">{expenseSource.name} has {formatMoney(expenseSource.balanceCents)} available. This expense would exceed it by {formatMoney(draftCents - expenseSource.balanceCents)}.</p>}{formError && <p role="alert" className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit" disabled={Boolean(exceedsBalance)}>Save transaction <span>↗</span></button></form></>}
+        {modal === "goal" && <><span className="modal-kicker">A THING TO LOOK FORWARD TO</span><h2 id="modal-title">Start a savings goal</h2><p className="modal-description">Give your next big thing a name and a number.</p><form onSubmit={handleGoal} className="modal-form"><label>Goal name<input name="name" autoFocus placeholder="e.g. New laptop" maxLength={50} required /></label><div className="form-row"><label>Target amount<input name="target" inputMode="decimal" placeholder="0.00" required /></label><label>Target date <span className="optional-label">optional</span><input name="due" type="date" min={new Date().toISOString().slice(0, 10)} max="9999-12-31" /></label></div>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Create goal <span>↗</span></button></form></>}
+        {modal === "category" && <><span className="modal-kicker">MAKE YOUR PLAN YOURS</span><h2 id="modal-title">{editingCategory ? "Edit category" : "Add a category"}</h2><p className="modal-description">Choose a slice of each deposit for this part of your life.</p><form onSubmit={handleCategory} className="modal-form"><label>Category name<input name="name" defaultValue={editingCategory?.name} autoFocus placeholder="e.g. Textbooks" maxLength={40} required /></label><div className="form-row"><label>Percentage of income<input name="percentage" type="number" min="0" max="100" step="0.01" defaultValue={editingCategory?.targetPercent} placeholder="10" required /></label><label>Kind<select name="kind" defaultValue={editingCategory?.kind}><option value="spending">Spending</option><option value="savings">Savings</option></select></label></div><p className="form-helper">Currently allocated: {percentageTotal}% of 100%.</p>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">{editingCategory ? "Save category" : "Add category"} <span>↗</span></button></form></>}
         {modal === "contribution" && <><span className="modal-kicker">SMALL STEPS ADD UP</span><h2 id="modal-title">Add to your goal</h2><p className="modal-description">Move money from your savings category or Safe to Spend into this goal.</p><form onSubmit={handleContribution} className="modal-form"><label>Contribution amount<input name="amount" inputMode="decimal" placeholder="0.00" autoFocus required /></label>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Add contribution <span>↗</span></button></form></>}
-        {modal === "connect" && <><div className="modal-icon-art">↗</div><span className="modal-kicker">SECURE BANK CONNECTION</span><h2 id="modal-title">{bankConnected ? "Your bank is connected." : "See your whole picture."}</h2><p className="modal-description">Plaid Link keeps your bank credentials between you and your financial institution. IceBreak receives a token on the server and never exposes it to this browser.</p>{user ? <><div className="connection-steps"><span><i>1</i> {bankConnected ? "Your Plaid connection is active" : "Sign in to your bank through Plaid"}</span><span><i>2</i> Review and approve Transactions access</span><span><i>3</i> IceBreak imports recent activity</span></div>{formError && <p className="form-error">{formError}</p>}{bankConnected ? <button className="primary-button modal-submit" onClick={() => void syncBankTransactions()} disabled={syncingBank}>{syncingBank ? "Syncing…" : "Sync transactions now"} <span>↗</span></button> : <button className="primary-button modal-submit" onClick={() => void handleConnectBank()}>Open secure Plaid Link <span>↗</span></button>}</> : <><div className="connection-steps"><span><i>1</i> Create a Supabase account</span><span><i>2</i> Add your Plaid Sandbox credentials as Supabase Edge Function secrets</span><span><i>3</i> Connect with Plaid Link</span></div><button className="primary-button modal-submit" onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Create account <span>↗</span></button></>}</>}
-        {modal === "signin" && <><div className="modal-icon-art">✳</div><span className="modal-kicker">YOUR MONEY, YOUR PACE</span><h2 id="modal-title">{authMode === "signup" ? "Make this space yours." : "Welcome back."}</h2>{configured ? <><p className="modal-description">Your account keeps your own budget and transactions private. Sessions sign out after 30 minutes without activity.</p><form onSubmit={handleAuth} className="modal-form">{authMode === "signup" && <label>Your name<input name="name" autoFocus placeholder="e.g. Alex Rivera" maxLength={80} required /></label>}<label>Email<input name="email" type="email" autoFocus={authMode === "signin"} autoComplete="email" required /></label><label>Password<input name="password" type="password" minLength={6} autoComplete={authMode === "signup" ? "new-password" : "current-password"} required /></label>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit" disabled={authBusy}>{authBusy ? "Please wait…" : authMode === "signup" ? "Create account" : "Sign in"} <span>↗</span></button></form><button className="text-link" onClick={() => { setAuthMode(authMode === "signup" ? "signin" : "signup"); setFormError(""); }}>{authMode === "signup" ? "Already have an account? Sign in" : "New to IceBreak? Create an account"}</button></> : <><p className="modal-description">Supabase isn’t configured in this deployment yet. You can keep exploring the sample workspace; account creation will be available after setup.</p><button className="primary-button modal-submit" onClick={() => setModal(null)}>Continue in demo <span>↗</span></button></>}</>}
+        {modal === "connect" && <><div className="modal-icon-art">↗</div><span className="modal-kicker">SECURE BANK CONNECTION</span><h2 id="modal-title">{bankConnected ? "Your bank is connected." : "See your whole picture."}</h2><p className="modal-description">Plaid Link keeps your bank credentials between you and your financial institution. IceBreak receives a token on the server and never exposes it to this browser.</p>{user ? <><div className="connection-steps"><span><i>1</i> {bankConnected ? "Your Plaid connection is active" : "Sign in to your bank through Plaid"}</span><span><i>2</i> Review and approve Transactions access</span><span><i>3</i> IceBreak imports recent activity</span></div>{formError && <p className="form-error">{formError}</p>}{bankConnected ? <button className="primary-button modal-submit" onClick={() => void syncBankTransactions()} disabled={syncingBank}>{syncingBank ? "Syncing…" : "Sync transactions now"} <span>↗</span></button> : <button className="primary-button modal-submit" disabled={plaidHandler.busy} onClick={() => { setFormError(""); void plaidHandler.open(); }}>{plaidHandler.busy ? "Opening Plaid Link…" : "Open secure Plaid Link"} <span>↗</span></button>}</> : <><div className="connection-steps"><span><i>1</i> Create a Supabase account</span><span><i>2</i> Add your Plaid Sandbox credentials as Supabase Edge Function secrets</span><span><i>3</i> Connect with Plaid Link</span></div><button className="primary-button modal-submit" onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Create account <span>↗</span></button></>}</>}
+        {modal === "signin" && <><div className="modal-icon-art">✳</div><span className="modal-kicker">YOUR MONEY, YOUR PACE</span><h2 id="modal-title">{authMode === "signup" ? "Make this space yours." : "Welcome back."}</h2>{configured ? <><p className="modal-description">Your account keeps your own budget and transactions private. Sessions sign out after 30 minutes without activity.</p><form onSubmit={handleAuth} className="modal-form">{authMode === "signup" && <label>Your name<input name="name" autoFocus placeholder="e.g. Alex Rivera" maxLength={80} required /></label>}<label>Email<input name="email" type="email" autoFocus={authMode === "signin"} autoComplete="email" required /></label><label>Password<input name="password" type="password" minLength={authMode === "signup" ? 8 : undefined} aria-describedby={authMode === "signup" ? "password-rules" : undefined} autoComplete={authMode === "signup" ? "new-password" : "current-password"} required /></label>{authMode === "signup" && <small id="password-rules">{passwordHint}</small>}{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit" disabled={authBusy}>{authBusy ? "Please wait…" : authMode === "signup" ? "Create account" : "Sign in"} <span>↗</span></button></form><button className="text-link" onClick={() => { setAuthMode(authMode === "signup" ? "signin" : "signup"); setFormError(""); }}>{authMode === "signup" ? "Already have an account? Sign in" : "New to IceBreak? Create an account"}</button></> : <><p className="modal-description">Supabase isn’t configured in this deployment yet. You can keep exploring the sample workspace; account creation will be available after setup.</p><button className="primary-button modal-submit" onClick={() => setModal(null)}>Continue in demo <span>↗</span></button></>}</>}
       </section></div>}
     </div>
   );
@@ -625,13 +647,13 @@ export function IceBreakApp() {
 function TransactionList({ transactions, categories }: { transactions: Transaction[]; categories: BudgetCategory[] }) {
   return <div className="transaction-list">{transactions.map((transaction) => {
     const category = categories.find((item) => item.id === transaction.categoryId);
-    return <div className="transaction-row" key={transaction.id}><div className={`transaction-icon ${transaction.type === "income" ? "transaction-income" : ""}`}>{transaction.type === "income" ? "↙" : category?.icon ?? "◦"}</div><div className="transaction-description"><strong>{transaction.description}</strong><span>{category?.name ?? (transaction.type === "income" ? "Deposit" : "Safe to Spend")} <i>·</i> {dateLabel(transaction.date)}</span></div><strong className={`transaction-amount ${transaction.type === "income" ? "amount-income" : ""}`}>{transaction.type === "income" ? "+" : "−"}{formatMoney(transaction.amountCents)}</strong></div>;
+    return <div className="transaction-row" key={transaction.id}><div className={`transaction-icon ${transaction.type === "income" ? "transaction-income" : ""}`}>{transaction.type === "income" ? "↙" : category?.icon ?? "◦"}</div><div className="transaction-description"><strong>{transaction.description}</strong><span>{category?.name ?? transaction.removedCategoryName ?? (transaction.type === "income" ? "Deposit" : "Safe to Spend")} <i>·</i> {dateLabel(transaction.date)}</span></div><strong className={`transaction-amount ${transaction.type === "income" ? "amount-income" : ""}`}>{transaction.type === "income" ? "+" : "−"}{formatMoney(transaction.amountCents)}</strong></div>;
   })}</div>;
 }
 
 function TransactionTableRow({ transaction, categories }: { transaction: Transaction; categories: BudgetCategory[] }) {
   const category = categories.find((item) => item.id === transaction.categoryId);
-  return <div className="table-row"><div className="table-transaction"><span className={`transaction-icon ${transaction.type === "income" ? "transaction-income" : ""}`}>{transaction.type === "income" ? "↙" : category?.icon ?? "◦"}</span><strong>{transaction.description}</strong></div><span>{category?.name ?? "Safe to Spend"}</span><span>{dateLabel(transaction.date)}</span><strong className={`transaction-amount ${transaction.type === "income" ? "amount-income" : ""}`}>{transaction.type === "income" ? "+" : "−"}{formatMoney(transaction.amountCents)}</strong></div>;
+  return <div className="table-row"><div className="table-transaction"><span className={`transaction-icon ${transaction.type === "income" ? "transaction-income" : ""}`}>{transaction.type === "income" ? "↙" : category?.icon ?? "◦"}</span><strong>{transaction.description}</strong></div><span>{category?.name ?? transaction.removedCategoryName ?? (transaction.type === "income" ? "Deposit" : "Safe to Spend")}</span><span>{dateLabel(transaction.date)}</span><strong className={`transaction-amount ${transaction.type === "income" ? "amount-income" : ""}`}>{transaction.type === "income" ? "+" : "−"}{formatMoney(transaction.amountCents)}</strong></div>;
 }
 
 
