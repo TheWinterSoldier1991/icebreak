@@ -35,7 +35,7 @@ type BudgetSnapshot = {
   monthly: { month: string; income: number; expense: number; count: number; splitIncome: number }[];
   transactions: (Omit<Transaction, "date"> & { date: string })[];
 };
-type Modal = "transaction" | "goal" | "contribution" | "category" | "connect" | "signin" | "remove" | null;
+type Modal = "transaction" | "goal" | "contribution" | "category" | "connect" | "signin" | "remove" | "notifications" | null;
 
 
 
@@ -514,7 +514,12 @@ export function IceBreakApp() {
           <div className="breadcrumb"><span>My space</span><span className="breadcrumb-divider">/</span><strong>{navItems.find((item) => item.id === section)?.label ?? "Settings"}</strong></div>
           <div className="topbar-actions">
             <button className="theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${darkMode ? "light" : "dark"} mode`} aria-pressed={darkMode} title={`Switch to ${darkMode ? "light" : "dark"} mode`}><span aria-hidden="true">{darkMode ? "☀" : "☾"}</span><span className="theme-toggle-label">{darkMode ? "Light" : "Dark"}</span></button>
-            <button className="icon-button notification-button" aria-label="Notifications" onClick={() => setMessage(budgetAlert || "You’re all caught up.")}><Icon>♧</Icon>{budgetAlert && <span className="notification-dot" />}</button>
+            <button className="icon-button" aria-label="Notifications" title="Notifications" aria-haspopup="dialog" onClick={() => openModal("notifications")}>
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 9h18c0-1-3-2-3-9ZM10 20a2 2 0 0 0 4 0" />
+              </svg>
+              {budgetAlert && <span className="notification-dot" />}
+            </button>
             {user
               ? <button className="topbar-signin" onClick={() => void signOutUser()}>Sign out <span>↗</span></button>
               : <button className="topbar-signin" onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Sign in <span>↗</span></button>}
@@ -657,6 +662,10 @@ export function IceBreakApp() {
           {formError && <p role="alert" className="form-error">{formError}</p>}
           <button className="primary-button modal-submit" onClick={removeItem}>Remove {removal.kind}</button>
           <button className="text-link" onClick={() => setModal(null)}>Cancel</button>
+        </>}
+        {modal === "notifications" && <>
+          <h2 id="modal-title">Notifications</h2>
+          {budgetAlert ? <ul>{overdrawn.map(item => <li key={item.name}>{item.name} is over budget by {formatMoney(-item.balanceCents)}.</li>)}</ul> : <p>You’re all caught up.</p>}
         </>}
         {modal === "transaction" && <><span className="modal-kicker">BUDGET UPDATE</span><h2 id="modal-title">Add a transaction</h2><p className="modal-description">Keep your plan up to date, one step at a time.</p><form onChange={() => setFormError("")} onSubmit={handleTransaction} className="modal-form"><label>Description (optional)<input name="description" autoFocus placeholder="e.g. Coffee with a friend" maxLength={80} /></label><div className="form-row"><label>Amount<input name="amount" inputMode="decimal" value={expenseDraft.amount} onChange={e => setExpenseDraft({ ...expenseDraft, amount: e.target.value })} placeholder="0.00" required /></label><label>Type<select name="type" value={expenseDraft.type} onChange={e => setExpenseDraft({ ...expenseDraft, type: e.target.value, categoryId: "available" })}><option value="expense">Expense</option><option value="income">Income / deposit</option></select></label></div><label>{expenseDraft.type === "income" ? "Deposit destination" : "Pay from"}<select name="categoryId" value={expenseDraft.categoryId} onChange={e => setExpenseDraft({ ...expenseDraft, categoryId: e.target.value })}><option value="available">{expenseDraft.type === "income" ? "Split by category plan" : "Safe to Spend"}</option>{categories.filter(category => expenseDraft.type !== "income" || category.kind === "savings").map((category)=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>{!formError && exceedsBalance && <p className="form-helper">After saving, the balance for {expenseSource.name} will be {formatMoney(expenseSource.balanceCents - draftCents)}.</p>}{formError && <p role="alert" className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Save transaction <span>↗</span></button></form></>}
         {modal === "goal" && <><span className="modal-kicker">A THING TO LOOK FORWARD TO</span><h2 id="modal-title">Start a savings goal</h2><p className="modal-description">Give your next big thing a name and a number.</p><form onSubmit={handleGoal} className="modal-form"><label>Goal name<input name="name" autoFocus placeholder="e.g. New laptop" maxLength={50} required /></label><div className="form-row"><label>Target amount<input name="target" inputMode="decimal" placeholder="0.00" required /></label><label>Target date <span className="optional-label">optional</span><input name="due" type="date" min={new Date().toISOString().slice(0, 10)} max="9999-12-31" /></label></div>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Create goal <span>↗</span></button></form></>}
