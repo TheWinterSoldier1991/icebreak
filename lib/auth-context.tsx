@@ -52,14 +52,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback(async (email: string, password: string) => {
     const supabase = createClient();
-    if (!supabase) throw new Error("Supabase is not configured yet. Use demo mode or finish the Supabase setup.");
+    if (!supabase) throw new Error("Account access is temporarily unavailable. Please try again later.");
     const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
     if (error) throw error;
   }, []);
 
   const signUp = useCallback(async (name: string, email: string, password: string) => {
     const supabase = createClient();
-    if (!supabase) throw new Error("Supabase is not configured yet. Use demo mode or finish the Supabase setup.");
+    if (!supabase) throw new Error("Account access is temporarily unavailable. Please try again later.");
     if (!name.trim()) throw new Error("Enter your name.");
     if (!isStrongPassword(password)) throw new Error(passwordHint);
     const { data, error } = await supabase.auth.signUp({
