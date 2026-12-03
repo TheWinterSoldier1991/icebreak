@@ -1,4 +1,5 @@
 export type BudgetCategory = {
+  description?: string | null;
   id: string;
   name: string;
   icon: string;
