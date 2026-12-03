@@ -513,7 +513,6 @@ export function IceBreakApp() {
           <button className="mobile-menu" aria-label="Open menu" onClick={() => setMobileNavOpen(true)}>☰</button>
           <div className="breadcrumb"><span>My space</span><span className="breadcrumb-divider">/</span><strong>{navItems.find((item) => item.id === section)?.label ?? "Settings"}</strong></div>
           <div className="topbar-actions">
-            <span className="demo-pill"><span className="demo-dot" /> Your workspace</span>
             <button className="theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${darkMode ? "light" : "dark"} mode`} aria-pressed={darkMode} title={`Switch to ${darkMode ? "light" : "dark"} mode`}><span aria-hidden="true">{darkMode ? "☀" : "☾"}</span><span className="theme-toggle-label">{darkMode ? "Light" : "Dark"}</span></button>
             <button className="icon-button notification-button" aria-label="Notifications" onClick={() => setMessage(budgetAlert || "You’re all caught up.")}><Icon>♧</Icon>{budgetAlert && <span className="notification-dot" />}</button>
             {user
