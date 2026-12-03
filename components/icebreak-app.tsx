@@ -87,6 +87,7 @@ export function IceBreakApp() {
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signup");
   const [authBusy, setAuthBusy] = useState(false);
   const [selectedGoalId, setSelectedGoalId] = useState("");
+  const [hasPlaidItem, setHasPlaidItem] = useState<boolean | null>(null);
   const [bankConnected, setBankConnected] = useState<boolean | null>(null);
   const [editingCategory, setEditingCategory] = useState<BudgetCategory | null>(null);
   const [removal, setRemoval] = useState<{ id: string; name: string; kind: "category" | "goal"; cents: number } | null>(null);
@@ -130,6 +131,13 @@ export function IceBreakApp() {
     let cancelled = false;
     let refreshTimer: number | undefined;
 
+    // The budget snapshot identifies live links; status includes test Items as well.
+    void callPlaid<{ connected: boolean }>("status").then(status => {
+      if (!cancelled) setHasPlaidItem(previous => previous || status.connected);
+    }).catch(() => {
+      if (!cancelled) setMessage("Couldn’t check your bank connection. Refresh to retry.");
+    });
+
     let requestNumber = 0;
     const loadBudget = async () => {
       const request = ++requestNumber;
@@ -169,17 +177,11 @@ export function IceBreakApp() {
     };
   }, [user?.id]);
 
-  const plaidHandler = usePlaidLink(modal === "connect" && bankConnected === false, async publicToken => {
+  const linked = bankConnected === null ? null : bankConnected || hasPlaidItem;
+  const sandbox = bankConnected === false && hasPlaidItem;
+  const plaidHandler = usePlaidLink(modal === "connect" && linked === false, async publicToken => {
     await callPlaid("exchange_public_token", { publicToken });
-    const { data, error } = await createClient()!.rpc("budget_snapshot", {}, { get: true });
-    if (error) throw error;
-    if (!data?.bankConnected) {
-      setMessage("Test connection completed. Connect a live bank to view your details.");
-      setModal(null);
-      refresh.current();
-      return;
-    }
-    setBankConnected(true);
+    setHasPlaidItem(true);
     await syncBankTransactions();
     refresh.current();
   }, setFormError);
@@ -209,7 +211,7 @@ export function IceBreakApp() {
     { name: "Safe to Spend", balanceCents: unallocatedCents },
     ...categories,
   ].filter(item => item.balanceCents < 0);
-  const budgetAlert = !bankConnected ? "" : overdrawn.map(item =>
+  const budgetAlert = !linked ? "" : overdrawn.map(item =>
     item.name + " is over budget by " + formatMoney(-item.balanceCents) + "."
   ).join(" ");
   const expenseSource = expenseDraft.categoryId === "available"
@@ -476,7 +478,7 @@ export function IceBreakApp() {
         <nav className="side-nav" aria-label="Main navigation">
           {navItems.map((item) => (
             <button key={item.id} className={`nav-item ${section === item.id ? "nav-item-active" : ""}`} onClick={() => chooseSection(item.id)} aria-current={section === item.id ? "page" : undefined}>
-              <Icon>{item.icon}</Icon><span>{item.label}</span>{item.id === "activity" && bankConnected && <span className="nav-count">{transactions.length}</span>}
+              <Icon>{item.icon}</Icon><span>{item.label}</span>{item.id === "activity" && linked && <span className="nav-count">{transactions.length}</span>}
             </button>
           ))}
         </nav>
@@ -517,21 +519,22 @@ export function IceBreakApp() {
               <h1>{heroTitle.title}</h1>
               <p>{heroTitle.subtitle}</p>
             </div>
-            {bankConnected !== null && <button className="connect-button" onClick={() => openModal("connect")}>
-              {bankConnected ? "Sync bank" : "＋ Connect bank"}
+            {linked !== null && <button className="connect-button" onClick={() => openModal("connect")}>
+              {linked ? "Sync bank" : "＋ Connect bank"}
             </button>}
           </div>
 
+          {sandbox && <p className="demo-notice" role="status">Sandbox bank connected. Balances and activity shown here are test data.</p>}
           {budgetAlert && <p role="alert" className="form-error">{budgetAlert}</p>}
           {!user && <div className="demo-notice"><span className="notice-icon">i</span><span>{configured ? "Sample numbers are for preview only. Create an account to save your own budget." : "Demo mode is on. Configure Supabase to create an account and sync your budget."}</span><button onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Set up account <span>↗</span></button></div>}
 
-          {section === "overview" && !bankConnected && (
+          {section === "overview" && !linked && (
             <section className="panel full-panel" aria-live="polite">
-              <h2>{bankConnected === null ? "Checking your bank connection…" : "Connect your bank to view details"}</h2>
-              {bankConnected === false && <p>Your balances and recent activity will appear here after you connect a live bank account.</p>}
+              <h2>{linked === null ? "Checking your bank connection…" : "Connect your bank to view details"}</h2>
+              {linked === false && <p>Your balances and recent activity will appear here after you connect a bank account.</p>}
             </section>
           )}
-          {section === "overview" && bankConnected && (
+          {section === "overview" && linked && (
             <>
               <section className="overview-grid">
                 <article className="safe-card">
@@ -629,7 +632,7 @@ export function IceBreakApp() {
 
           {section === "settings" && <section className="settings-grid">
             <article className="panel settings-panel"><div className="panel-heading"><div><h2>Profile</h2><p>Basic account details.</p></div></div><div className="settings-profile"><div className="avatar avatar-large">{profileInitials}</div><div><strong>{profileName}</strong><span>{user ? "Student account" : "Demo student account"}</span></div></div><div className="settings-field"><span>Email</span><strong>{user?.email || "Sign in to add your email"}</strong></div><div className="settings-field"><span>Currency</span><strong>USD · US Dollar</strong></div>
-              <button disabled={bankConnected === null} className="primary-button settings-connect" onClick={() => openModal("connect")}>{bankConnected === null ? "Checking bank connection…" : bankConnected ? "Bank connected · sync" : "Connect a bank"} <span>↗</span></button>
+              <button disabled={linked === null} className="primary-button settings-connect" onClick={() => openModal("connect")}>{linked === null ? "Checking bank connection…" : linked ? "Bank connected · sync" : "Connect a bank"} <span>↗</span></button>
             </article>
             <article className="panel settings-panel"><div className="panel-heading"><div><h2>Privacy & security</h2><p>Your financial data belongs to you.</p></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>Private by default</strong><small>Only your account can read its budget; budget changes are validated by database functions and row-level security.</small></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>Bank details stay protected</strong><small>Plaid access tokens are server-side only and cannot be read by the client.</small></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>30-minute idle sign-out</strong><small>You will be signed out after 30 minutes without activity.</small></div></div><button className="primary-button settings-connect" onClick={() => user ? void signOutUser() : (setAuthMode("signup"), openModal("signin"))}>{user ? "Sign out" : "Create your account"} <span>↗</span></button></article>
           </section>}
@@ -651,7 +654,7 @@ export function IceBreakApp() {
         {modal === "goal" && <><span className="modal-kicker">A THING TO LOOK FORWARD TO</span><h2 id="modal-title">Start a savings goal</h2><p className="modal-description">Give your next big thing a name and a number.</p><form onSubmit={handleGoal} className="modal-form"><label>Goal name<input name="name" autoFocus placeholder="e.g. New laptop" maxLength={50} required /></label><div className="form-row"><label>Target amount<input name="target" inputMode="decimal" placeholder="0.00" required /></label><label>Target date <span className="optional-label">optional</span><input name="due" type="date" min={new Date().toISOString().slice(0, 10)} max="9999-12-31" /></label></div>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Create goal <span>↗</span></button></form></>}
         {modal === "category" && <><span className="modal-kicker">MAKE YOUR PLAN YOURS</span><h2 id="modal-title">{editingCategory ? "Edit category" : "Add a category"}</h2><p className="modal-description">Choose a slice of each deposit for this part of your life.</p><form onSubmit={handleCategory} className="modal-form"><label>Category name<input name="name" defaultValue={editingCategory?.name} autoFocus placeholder="e.g. Textbooks" maxLength={40} required /></label><div className="form-row"><label>Percentage of income<input name="percentage" type="number" min="0" max="100" step="0.01" defaultValue={editingCategory?.targetPercent} placeholder="10" required /></label><label>Kind<select name="kind" defaultValue={editingCategory?.kind}><option value="spending">Spending</option><option value="savings">Savings</option></select></label></div><p className="form-helper">Currently allocated: {percentageTotal}% of 100%.</p>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">{editingCategory ? "Save category" : "Add category"} <span>↗</span></button></form></>}
         {modal === "contribution" && <><span className="modal-kicker">SMALL STEPS ADD UP</span><h2 id="modal-title">Add to your goal</h2><p className="modal-description">Move money from your savings category or Safe to Spend into this goal.</p><form onSubmit={handleContribution} className="modal-form"><label>Contribution amount<input name="amount" inputMode="decimal" placeholder="0.00" autoFocus required /></label>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Add contribution <span>↗</span></button></form></>}
-        {modal === "connect" && <><div className="modal-icon-art">↗</div><span className="modal-kicker">SECURE BANK CONNECTION</span><h2 id="modal-title">{bankConnected ? "Your bank is connected." : "See your whole picture."}</h2><p className="modal-description">Plaid Link keeps your bank credentials between you and your financial institution. IceBreak receives a token on the server and never exposes it to this browser.</p>{user ? <><div className="connection-steps"><span><i>1</i> {bankConnected ? "Your Plaid connection is active" : "Sign in to your bank through Plaid"}</span><span><i>2</i> Review and approve Transactions access</span><span><i>3</i> IceBreak imports recent activity</span></div>{formError && <p className="form-error">{formError}</p>}{bankConnected ? <button className="primary-button modal-submit" onClick={() => void syncBankTransactions()} disabled={syncingBank}>{syncingBank ? "Syncing…" : "Sync transactions now"} <span>↗</span></button> : <button className="primary-button modal-submit" disabled={plaidHandler.busy} onClick={() => { setFormError(""); void plaidHandler.open(); }}>{plaidHandler.busy ? "Opening Plaid Link…" : "Open secure Plaid Link"} <span>↗</span></button>}</> : <><div className="connection-steps"><span><i>1</i> Create a Supabase account</span><span><i>2</i> Add your Plaid Sandbox credentials as Supabase Edge Function secrets</span><span><i>3</i> Connect with Plaid Link</span></div><button className="primary-button modal-submit" onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Create account <span>↗</span></button></>}</>}
+        {modal === "connect" && <><div className="modal-icon-art">↗</div><span className="modal-kicker">SECURE BANK CONNECTION</span><h2 id="modal-title">{linked ? "Your bank is connected." : "See your whole picture."}</h2><p className="modal-description">Plaid Link keeps your bank credentials between you and your financial institution. IceBreak receives a token on the server and never exposes it to this browser.</p>{user ? <><div className="connection-steps"><span><i>1</i> {linked ? "Your Plaid connection is active" : "Sign in to your bank through Plaid"}</span><span><i>2</i> Review and approve Transactions access</span><span><i>3</i> IceBreak imports recent activity</span></div>{formError && <p className="form-error">{formError}</p>}{linked ? <button className="primary-button modal-submit" onClick={() => void syncBankTransactions()} disabled={syncingBank}>{syncingBank ? "Syncing…" : "Sync transactions now"} <span>↗</span></button> : <button className="primary-button modal-submit" disabled={plaidHandler.busy} onClick={() => { setFormError(""); void plaidHandler.open(); }}>{plaidHandler.busy ? "Opening Plaid Link…" : "Open secure Plaid Link"} <span>↗</span></button>}</> : <><div className="connection-steps"><span><i>1</i> Create a Supabase account</span><span><i>2</i> Add your Plaid Sandbox credentials as Supabase Edge Function secrets</span><span><i>3</i> Connect with Plaid Link</span></div><button className="primary-button modal-submit" onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Create account <span>↗</span></button></>}</>}
         {modal === "signin" && <><div className="modal-icon-art">✳</div><span className="modal-kicker">YOUR MONEY, YOUR PACE</span><h2 id="modal-title">{authMode === "signup" ? "Make this space yours." : "Welcome back."}</h2>{configured ? <><p className="modal-description">Your account keeps your own budget and transactions private. Sessions sign out after 30 minutes without activity.</p><form onSubmit={handleAuth} className="modal-form">{authMode === "signup" && <label>Your name<input name="name" autoFocus placeholder="e.g. Alex Rivera" maxLength={80} required /></label>}<label>Email<input name="email" type="email" autoFocus={authMode === "signin"} autoComplete="email" required /></label><label>Password<input name="password" type="password" minLength={authMode === "signup" ? 8 : undefined} aria-describedby={authMode === "signup" ? "password-rules" : undefined} autoComplete={authMode === "signup" ? "new-password" : "current-password"} required /></label>{authMode === "signup" && <small id="password-rules">{passwordHint}</small>}{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit" disabled={authBusy}>{authBusy ? "Please wait…" : authMode === "signup" ? "Create account" : "Sign in"} <span>↗</span></button></form><button className="text-link" onClick={() => { setAuthMode(authMode === "signup" ? "signin" : "signup"); setFormError(""); }}>{authMode === "signup" ? "Already have an account? Sign in" : "New to IceBreak? Create an account"}</button></> : <><p className="modal-description">Supabase isn’t configured in this deployment yet. You can keep exploring the sample workspace; account creation will be available after setup.</p><button className="primary-button modal-submit" onClick={() => setModal(null)}>Continue in demo <span>↗</span></button></>}</>}
       </section></div>}
     </div>
