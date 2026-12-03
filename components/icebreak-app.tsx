@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { usePlaidLink } from "@/lib/use-plaid-link";
 import { callBackend } from "@/lib/backend";
 import { callPlaid } from "@/lib/plaid";
@@ -32,11 +32,12 @@ type BudgetSnapshot = {
   bankConnected: boolean;
   categories: BudgetCategory[];
   goals: Goal[];
+  monthly: { month: string; income: number; expense: number; count: number; splitIncome: number }[];
   transactions: (Omit<Transaction, "date"> & { date: string })[];
 };
 type Modal = "transaction" | "goal" | "contribution" | "category" | "connect" | "signin" | "remove" | null;
 
-const startOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+
 
 const initialCategories: BudgetCategory[] = [];
 
@@ -81,7 +82,11 @@ export function IceBreakApp() {
   const [unallocatedCents, setUnallocatedCents] = useState(0);
   const [modal, setModal] = useState<Modal>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [message, setMessage] = useState("");
+  const [period, setPeriod] = useState(6);
+  const [monthly, setMonthly] = useState<BudgetSnapshot["monthly"]>([]);
+  const [toast, setToast] = useState<{ text: string } | null>(null);
+  const message = toast?.text;
+  function setMessage(text: string) { setToast(text ? { text } : null); }
   const [formError, setFormError] = useState("");
   const [showAllTransactions, setShowAllTransactions] = useState(false);
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signup");
@@ -148,6 +153,7 @@ export function IceBreakApp() {
         return;
       }
       const snapshot: BudgetSnapshot = data;
+      setMonthly(snapshot.monthly ?? []);
       setUnallocatedCents(snapshot.unallocatedCents);
       setBankConnected(snapshot.bankConnected);
       setCategories(snapshot.categories);
@@ -185,19 +191,21 @@ export function IceBreakApp() {
     refresh.current();
   }, setFormError);
 
-  const monthTransactions = useMemo(
-    () => transactions.filter((transaction) => transaction.date >= startOfMonth),
-    [transactions],
-  );
-  const monthIncome = monthTransactions
-    .filter((transaction) => transaction.type === "income")
-    .reduce((sum, transaction) => sum + transaction.amountCents, 0);
-  const monthSpent = monthTransactions
-    .filter((transaction) => transaction.type === "expense")
-    .reduce((sum, transaction) => sum + transaction.amountCents, 0);
+  const now = new Date();
+  const chartMonths = Array.from({ length: period }, (_, index) => {
+    const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - period + 1 + index, 1));
+    const month = date.toISOString().slice(0, 7);
+    const totals = monthly.find(row => row.month === month);
+    return { month, label: date.toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
+      income: totals?.income ?? 0, expense: totals?.expense ?? 0 };
+  });
+  const chartMax = Math.max(100, ...chartMonths.flatMap(row => [row.income, row.expense]));
+  const currentMonth = monthly.find(row => row.month === now.toISOString().slice(0, 7));
+  const monthIncome = currentMonth?.income ?? 0;
+  const monthSpent = currentMonth?.expense ?? 0;
   const availableCents = unallocatedCents;
   const visibleCategories = user
-    ? categories.map((category) => ({ ...category, targetCents: Math.round(monthIncome * category.targetPercent / 100) }))
+    ? categories.map((category) => ({ ...category, targetCents: Math.round((currentMonth?.splitIncome ?? 0) * category.targetPercent / 100) }))
     : categories;
   const plannedCents = visibleCategories.reduce((sum, category) => sum + category.targetCents, 0);
   const percentageTotal = categories.reduce((sum, category) => sum + category.targetPercent, 0);
@@ -220,6 +228,12 @@ export function IceBreakApp() {
   const exceedsBalance = expenseDraft.type === "expense" && draftCents !== null
     && expenseSource && draftCents > expenseSource.balanceCents;
 
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
   function openModal(next: Modal) {
     if (next === "transaction") setExpenseDraft({ amount: "", type: "expense", categoryId: "available" });
     setEditingCategory(null);
@@ -234,6 +248,8 @@ export function IceBreakApp() {
     const amountCents = parseMoneyToCents(String(form.get("amount") ?? ""));
     const type = String(form.get("type")) as "income" | "expense";
     const categoryId = String(form.get("categoryId") ?? "available");
+    const directSavings = type === "income" && categoryId !== "available";
+    const confirmedMessage = directSavings ? "Deposit added to savings." : type === "income" ? "Deposit split across your categories." : "Transaction added to your budget.";
     const description = String(form.get("description") ?? "").trim();
     if (!amountCents) {
       setFormError("Enter an amount greater than zero with up to two decimal places.");
@@ -242,17 +258,20 @@ export function IceBreakApp() {
 
     if (user) {
       try {
-        await callBackend("createTransaction", { amountCents, description, type, categoryId });
+        await callBackend("createTransaction", { amountCents, description, type: directSavings ? "savings" : type, categoryId });
         refresh.current();
         setModal(null);
-        setMessage(type === "income" ? "Deposit split across your categories." : "Transaction added to your budget.");
+        setMessage(confirmedMessage);
       } catch (error) {
         setFormError(error instanceof Error ? error.message : "Could not save this transaction.");
       }
       return;
     }
 
-    if (type === "income") {
+    if (directSavings) {
+      setCategories(current => current.map(category => category.id === categoryId
+        ? { ...category, balanceCents: category.balanceCents + amountCents } : category));
+    } else if (type === "income") {
       const result = splitDeposit(amountCents, categories);
       setCategories((current) => current.map((category) => {
         const allocation = result.allocations.find((item) => item.categoryId === category.id);
@@ -275,13 +294,13 @@ export function IceBreakApp() {
     setTransactions((current) => [{
       id: crypto.randomUUID(),
       description: description || (type === "income" ? "Income" : "Expense"),
-      categoryId: type === "income" ? "available" : categoryId,
+      categoryId,
       amountCents,
       type,
       date: new Date(),
     }, ...current]);
     setModal(null);
-    setMessage(type === "income" ? "Deposit split across your categories." : "Transaction added to your budget.");
+    setMessage(confirmedMessage);
   }
 
   async function handleGoal(event: FormEvent<HTMLFormElement>) {
@@ -599,13 +618,14 @@ export function IceBreakApp() {
           )}
 
           {section === "activity" && <section className="panel full-panel"><div className="panel-heading"><div><h2>All activity</h2><p>Income and expenses for this month.</p></div><button className="primary-button small-primary" onClick={() => openModal("transaction")}>＋ Add transaction</button></div>
-            <div className="activity-summary"><span><small>Money in</small><strong>{formatMoney(monthIncome)}</strong></span><span><small>Money out</small><strong>{formatMoney(monthSpent)}</strong></span><span><small>Transactions</small><strong>{monthTransactions.length}</strong></span></div>
+            <div className="activity-summary" style={{ flexWrap: "wrap" }}><span><small>Money in</small><strong>{formatMoney(monthIncome)}</strong></span><span><small>Money out</small><strong>{formatMoney(monthSpent)}</strong></span><span><small>Net</small><strong>{formatMoney(monthIncome - monthSpent)}</strong></span><span><small>Transactions</small><strong>{currentMonth?.count ?? 0}</strong></span></div>
             <div className="activity-table"><div className="table-header"><span>TRANSACTION</span><span>CATEGORY</span><span>DATE</span><span>AMOUNT</span></div>{recent.map((transaction) => <TransactionTableRow key={transaction.id} transaction={transaction} categories={visibleCategories} />)}</div>
             {transactions.length > 5 && <button className="add-inline centered" onClick={() => setShowAllTransactions(!showAllTransactions)}>{showAllTransactions ? "Show fewer" : "Show all transactions"}</button>}
           </section>}
 
           {section === "categories" && <section className="panel full-panel"><div className="panel-heading"><div><h2>Category plan</h2><p>{percentageTotal}% of deposits allocated · {100 - percentageTotal}% left flexible</p></div><button className="primary-button small-primary" onClick={() => openModal("category")}>＋ Add category</button></div>
             <div className="category-total-strip"><span>Combined percentage</span><strong className={percentageTotal > 100 ? "danger-text" : ""}>{percentageTotal}% <small>/ 100%</small></strong><div className="category-total-track"><span style={{ width: `${Math.min(percentageTotal, 100)}%` }} /></div></div>
+            <div className="category-total-strip"><strong>Safe to Spend</strong><strong>{formatMoney(unallocatedCents)}</strong><span>{Number((100 - percentageTotal).toFixed(2))}% of each split deposit goes here.</span></div>
             <div className="all-category-list">{visibleCategories.map((category) => <div className="all-category-row" key={category.id}><div className="category-symbol" style={{ color: category.color, backgroundColor: `${category.color}18` }}>{category.icon}</div><div className="all-category-name"><strong>{category.name}</strong><span>{category.kind === "savings" ? "Savings envelope" : "Spending category"}</span></div><div className="all-category-percent">{category.targetPercent}%<small> of each deposit</small></div><div className="all-category-balance"><strong>{formatMoney(category.balanceCents)}</strong><small>remaining</small></div>
               <div className="budget-item-actions">
                 <button className="text-link" onClick={() => { openModal("category"); setEditingCategory(category); }}>Edit</button>
@@ -617,7 +637,7 @@ export function IceBreakApp() {
           {section === "goals" && <section className="goals-page"><div className="goals-page-heading"><div><span className="eyebrow">MAKE ROOM FOR WHAT MATTERS</span><h2>Your savings goals</h2></div><button className="primary-button" onClick={() => openModal("goal")}>＋ New goal</button></div><div className="goals-card-grid">{goals.map((goal, index) => <article className="goal-card" key={goal.id}><div className={`goal-card-art goal-card-art-${index % 3}`}><span>{index % 2 === 0 ? "✳" : "✦"}</span><i>✧</i></div><div className="goal-card-body"><span className="goal-due">TARGET · {goal.due}</span><h3>{goal.name}</h3><div className="goal-card-amount"><strong>{formatMoney(goal.savedCents)}</strong><span>of {formatMoney(goal.targetCents)}</span></div><div className="goal-progress goal-progress-large"><span style={{ width: `${Math.min(100, goal.savedCents / goal.targetCents * 100)}%` }} /></div><div className="goal-card-foot"><span>{Math.round(goal.savedCents / goal.targetCents * 100)}% there</span><button onClick={() => { setSelectedGoalId(goal.id); openModal("contribution"); }}>Add money <span>↗</span></button>
               <button onClick={() => { openModal("remove"); setRemoval({ id: goal.id, name: goal.name, kind: "goal", cents: goal.savedCents }); }}>Remove</button></div></div></article>)}<button className="new-goal-card" onClick={() => openModal("goal")}><span className="new-goal-plus">＋</span><strong>What are you saving for?</strong><small>Start with a little idea.</small></button></div></section>}
 
-          {section === "trends" && <section className="trends-grid"><article className="panel chart-panel"><div className="panel-heading"><div><h2>Spending over time</h2><p>Monthly totals from your recent activity.</p></div><button className="period-select">Last 6 months <span>⌄</span></button></div><div className="chart-legend"><span><i className="legend-spend" /> Spending</span><span><i className="legend-income" /> Income</span></div><div className="bar-chart"><div className="chart-axis"><span>$4k</span><span>$3k</span><span>$2k</span><span>$1k</span><span>$0</span></div><div className="chart-plot"><div className="chart-grid-lines"><i /><i /><i /><i /><i /></div>{[{m:"May",s:46,i:72},{m:"Jun",s:55,i:84},{m:"Jul",s:43,i:65},{m:"Aug",s:64,i:90},{m:"Sep",s:52,i:76},{m:"Oct",s:40,i:62}].map((item)=><div className="chart-month" key={item.m}><div className="chart-bars"><i style={{height:`${item.s}%`}}/><i style={{height:`${item.i}%`}}/></div><span>{item.m}</span></div>)}</div></div><div className="chart-callout"><span>✦</span><div><strong>Nice balance this month.</strong><p>You’ve spent {formatMoney(monthSpent)} so far, while keeping your categories on track.</p></div></div></article><article className="panel insight-panel"><div className="insight-spark">✦</div><span className="eyebrow">A LITTLE INSIGHT</span><h2>Your plan has a nice bit of breathing room.</h2><p>You’ve set aside {percentageTotal}% of your deposits. Keeping a portion flexible can help with the little surprises student life brings.</p><button className="text-link" onClick={() => chooseSection("categories")}>Review your plan <span>↗</span></button></article></section>}
+          {section === "trends" && <section className="trends-grid"><article className="panel chart-panel"><div className="panel-heading"><div><h2>Spending over time</h2><p>Monthly totals from your recent activity.</p></div><select aria-label="Trend period" className="period-select" value={period} onChange={event => setPeriod(Number(event.target.value))}>{[1, 3, 6].map(n => <option key={n} value={n}>{n === 1 ? "This month" : `Last ${n} months`}</option>)}</select></div><div className="chart-legend"><span><i className="legend-spend" /> Spending</span><span><i className="legend-income" /> Income</span></div><div className="bar-chart"><div className="chart-axis">{[4,3,2,1,0].map(tick => <span key={tick}>{formatMoney(Math.round(chartMax * tick / 4))}</span>)}</div><div className="chart-plot"><div className="chart-grid-lines"><i /><i /><i /><i /><i /></div>{chartMonths.map(item => <div className="chart-month" key={item.month} title={`${item.month}: spending ${formatMoney(item.expense)}, income ${formatMoney(item.income)}`}><div className="chart-bars"><i style={{height:`${100 * item.expense / chartMax}%`}}/><i style={{height:`${100 * item.income / chartMax}%`}}/></div><span>{item.label}</span></div>)}</div></div><div className="chart-callout"><span>✦</span><div><strong>This month</strong><p>You’ve spent {formatMoney(monthSpent)} so far.</p></div></div></article><article className="panel insight-panel"><div className="insight-spark">✦</div><span className="eyebrow">A LITTLE INSIGHT</span><h2>Your plan has a nice bit of breathing room.</h2><p>You’ve set aside {percentageTotal}% of your deposits. Keeping a portion flexible can help with the little surprises student life brings.</p><button className="text-link" onClick={() => chooseSection("categories")}>Review your plan <span>↗</span></button></article></section>}
 
           {section === "settings" && <section className="settings-grid">
             <article className="panel settings-panel"><div className="panel-heading"><div><h2>Profile</h2><p>Basic account details.</p></div></div><div className="settings-profile"><div className="avatar avatar-large">{profileInitials}</div><div><strong>{profileName}</strong><span>{user ? "Account" : "Guest"}</span></div></div><div className="settings-field"><span>Email</span><strong>{user?.email || "Sign in to add your email"}</strong></div><div className="settings-field"><span>Currency</span><strong>USD · US Dollar</strong></div>
@@ -639,7 +659,7 @@ export function IceBreakApp() {
           <button className="primary-button modal-submit" onClick={removeItem}>Remove {removal.kind}</button>
           <button className="text-link" onClick={() => setModal(null)}>Cancel</button>
         </>}
-        {modal === "transaction" && <><span className="modal-kicker">BUDGET UPDATE</span><h2 id="modal-title">Add a transaction</h2><p className="modal-description">Keep your plan up to date, one step at a time.</p><form onSubmit={handleTransaction} className="modal-form"><label>Description (optional)<input name="description" autoFocus placeholder="e.g. Coffee with a friend" maxLength={80} /></label><div className="form-row"><label>Amount<input name="amount" inputMode="decimal" value={expenseDraft.amount} onChange={e => setExpenseDraft({ ...expenseDraft, amount: e.target.value })} placeholder="0.00" required /></label><label>Type<select name="type" value={expenseDraft.type} onChange={e => setExpenseDraft({ ...expenseDraft, type: e.target.value })}><option value="expense">Expense</option><option value="income">Income / deposit</option></select></label></div><label>Category<select name="categoryId" value={expenseDraft.categoryId} onChange={e => setExpenseDraft({ ...expenseDraft, categoryId: e.target.value })}><option value="available">Safe to Spend</option>{categories.map((category)=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>{exceedsBalance && <p role="alert" className="form-error">After saving, the balance for {expenseSource.name} will be {formatMoney(expenseSource.balanceCents - draftCents)}.</p>}{formError && <p role="alert" className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Save transaction <span>↗</span></button></form></>}
+        {modal === "transaction" && <><span className="modal-kicker">BUDGET UPDATE</span><h2 id="modal-title">Add a transaction</h2><p className="modal-description">Keep your plan up to date, one step at a time.</p><form onChange={() => setFormError("")} onSubmit={handleTransaction} className="modal-form"><label>Description (optional)<input name="description" autoFocus placeholder="e.g. Coffee with a friend" maxLength={80} /></label><div className="form-row"><label>Amount<input name="amount" inputMode="decimal" value={expenseDraft.amount} onChange={e => setExpenseDraft({ ...expenseDraft, amount: e.target.value })} placeholder="0.00" required /></label><label>Type<select name="type" value={expenseDraft.type} onChange={e => setExpenseDraft({ ...expenseDraft, type: e.target.value, categoryId: "available" })}><option value="expense">Expense</option><option value="income">Income / deposit</option></select></label></div><label>{expenseDraft.type === "income" ? "Deposit destination" : "Pay from"}<select name="categoryId" value={expenseDraft.categoryId} onChange={e => setExpenseDraft({ ...expenseDraft, categoryId: e.target.value })}><option value="available">{expenseDraft.type === "income" ? "Split by category plan" : "Safe to Spend"}</option>{categories.filter(category => expenseDraft.type !== "income" || category.kind === "savings").map((category)=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>{!formError && exceedsBalance && <p className="form-helper">After saving, the balance for {expenseSource.name} will be {formatMoney(expenseSource.balanceCents - draftCents)}.</p>}{formError && <p role="alert" className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Save transaction <span>↗</span></button></form></>}
         {modal === "goal" && <><span className="modal-kicker">A THING TO LOOK FORWARD TO</span><h2 id="modal-title">Start a savings goal</h2><p className="modal-description">Give your next big thing a name and a number.</p><form onSubmit={handleGoal} className="modal-form"><label>Goal name<input name="name" autoFocus placeholder="e.g. New laptop" maxLength={50} required /></label><div className="form-row"><label>Target amount<input name="target" inputMode="decimal" placeholder="0.00" required /></label><label>Target date <span className="optional-label">optional</span><input name="due" type="date" min={new Date().toISOString().slice(0, 10)} max="9999-12-31" /></label></div>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Create goal <span>↗</span></button></form></>}
         {modal === "category" && <><span className="modal-kicker">MAKE YOUR PLAN YOURS</span><h2 id="modal-title">{editingCategory ? "Edit category" : "Add a category"}</h2><p className="modal-description">Choose a slice of each deposit for this part of your life.</p><form onSubmit={handleCategory} className="modal-form"><label>Category name<input name="name" defaultValue={editingCategory?.name} autoFocus placeholder="e.g. Textbooks" maxLength={40} required /></label><div className="form-row"><label>Percentage of income<input name="percentage" type="number" min="0" max="100" step="0.01" defaultValue={editingCategory?.targetPercent} placeholder="10" required /></label><label>Kind<select name="kind" defaultValue={editingCategory?.kind}><option value="spending">Spending</option><option value="savings">Savings</option></select></label></div><p className="form-helper">Currently allocated: {percentageTotal}% of 100%.</p>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">{editingCategory ? "Save category" : "Add category"} <span>↗</span></button></form></>}
         {modal === "contribution" && <><span className="modal-kicker">SMALL STEPS ADD UP</span><h2 id="modal-title">Add to your goal</h2><p className="modal-description">Move money from your savings category or Safe to Spend into this goal.</p><form onSubmit={handleContribution} className="modal-form"><label>Contribution amount<input name="amount" inputMode="decimal" placeholder="0.00" autoFocus required /></label>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Add contribution <span>↗</span></button></form></>}
