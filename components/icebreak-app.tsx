@@ -601,6 +601,7 @@ export function IceBreakApp() {
                       return <div className="category-row" key={category.id}>
                         <div className="category-symbol" style={{ color: category.color, backgroundColor: `${category.color}18` }}>{category.icon}</div>
                         <div className="category-main"><div className="category-title-row"><strong>{category.name}</strong><span>{category.targetPercent}% <span className="target-word">of income</span></span></div>
+                          {category.description && <small>{category.description}</small>}
                           <div className="category-bar"><span style={{ width: `${progress}%`, background: category.color }} /></div>
                           <div className="category-meta"><span>{formatMoney(category.spentCents)} spent</span><span>{formatMoney(category.balanceCents)} left</span></div>
                         </div>
@@ -649,7 +650,7 @@ export function IceBreakApp() {
           {section === "categories" && <section className="panel full-panel"><div className="panel-heading"><div><h2>Category plan</h2><p>{percentageTotal}% of deposits allocated · {100 - percentageTotal}% left flexible</p></div><button className="primary-button small-primary" onClick={() => openModal("category")}>＋ Add category</button></div>
             <div className="category-total-strip"><span>Combined percentage</span><strong className={percentageTotal > 100 ? "danger-text" : ""}>{percentageTotal}% <small>/ 100%</small></strong><div className="category-total-track"><span style={{ width: `${Math.min(percentageTotal, 100)}%` }} /></div></div>
             <div className="category-total-strip"><strong>Safe to Spend</strong><strong>{balanceKnown ? formatMoney(unallocatedCents) : "Balance unavailable"}</strong><span>{Number((100 - percentageTotal).toFixed(2))}% of each split deposit goes here.</span></div>
-            <div className="all-category-list">{visibleCategories.map((category) => <div className="all-category-row" key={category.id}><div className="category-symbol" style={{ color: category.color, backgroundColor: `${category.color}18` }}>{category.icon}</div><div className="all-category-name"><strong>{category.name}</strong><span>{category.kind === "savings" ? "Savings envelope" : "Spending category"}</span></div><div className="all-category-percent">{category.targetPercent}%<small> of each deposit</small></div><div className="all-category-balance"><strong>{formatMoney(category.balanceCents)}</strong><small>remaining</small></div>
+            <div className="all-category-list">{visibleCategories.map((category) => <div className="all-category-row" key={category.id}><div className="category-symbol" style={{ color: category.color, backgroundColor: `${category.color}18` }}>{category.icon}</div><div className="all-category-name"><strong>{category.name}</strong><span>{category.description || (category.kind === "savings" ? "Savings envelope" : "Spending category")}</span></div><div className="all-category-percent">{category.targetPercent}%<small> of each deposit</small></div><div className="all-category-balance"><strong>{formatMoney(category.balanceCents)}</strong><small>remaining</small></div>
               <div className="budget-item-actions">
                 <button className="text-link" onClick={() => { openModal("category"); setEditingCategory(category); }}>Edit</button>
                 <button className="text-link" onClick={() => { openModal("remove"); setRemoval({ id: category.id, name: category.name, kind: "category", cents: category.balanceCents }); }}>Remove</button>
@@ -708,5 +709,3 @@ function TransactionTableRow({ transaction, categories }: { transaction: Transac
   const category = categories.find((item) => item.id === transaction.categoryId);
   return <div className="table-row"><div className="table-transaction"><span className={`transaction-icon ${transaction.type === "income" ? "transaction-income" : ""}`}>{transaction.type === "income" ? "↙" : category?.icon ?? "◦"}</span><strong>{transaction.description}</strong></div><span>{category?.name ?? transaction.removedCategoryName ?? (transaction.type === "income" ? "Deposit" : "Safe to Spend")}</span><span>{dateLabel(transaction.date)}</span><strong className={`transaction-amount ${transaction.type === "income" ? "amount-income" : ""}`}>{transaction.type === "income" ? "+" : "−"}{formatMoney(transaction.amountCents)}</strong></div>;
 }
-
-
