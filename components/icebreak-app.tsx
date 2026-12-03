@@ -203,7 +203,7 @@ export function IceBreakApp() {
   const percentageTotal = categories.reduce((sum, category) => sum + category.targetPercent, 0);
   const activeGoal = goals[0];
   const heroTitle = sectionTitles[section];
-  const profileName = (typeof user?.user_metadata?.full_name === "string" ? user.user_metadata.full_name : "") || user?.email?.split("@")[0] || "Student account";
+  const profileName = (typeof user?.user_metadata?.full_name === "string" ? user.user_metadata.full_name : "") || user?.email?.split("@")[0] || "Account";
   const profileInitials = profileName.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "IB";
 
   const overdrawn = [
@@ -235,15 +235,11 @@ export function IceBreakApp() {
     const type = String(form.get("type")) as "income" | "expense";
     const categoryId = String(form.get("categoryId") ?? "available");
     const description = String(form.get("description") ?? "").trim();
-    if (!amountCents || !description) {
-      setFormError("Add a valid amount and a short description.");
+    if (!amountCents) {
+      setFormError("Enter an amount greater than zero with up to two decimal places.");
       return;
     }
 
-    if (exceedsBalance) {
-      setFormError("Choose an amount within the available balance.");
-      return;
-    }
     if (user) {
       try {
         await callBackend("createTransaction", { amountCents, description, type, categoryId });
@@ -264,10 +260,6 @@ export function IceBreakApp() {
       }));
       setUnallocatedCents((current) => current + result.unallocatedCents);
     } else if (categoryId === "available") {
-      if (amountCents > unallocatedCents) {
-        setFormError("That is more than the unallocated safe-to-spend amount.");
-        return;
-      }
       setUnallocatedCents((current) => current - amountCents);
     } else {
       const selected = categories.find((category) => category.id === categoryId);
@@ -282,7 +274,7 @@ export function IceBreakApp() {
 
     setTransactions((current) => [{
       id: crypto.randomUUID(),
-      description,
+      description: description || (type === "income" ? "Income" : "Expense"),
       categoryId: type === "income" ? "available" : categoryId,
       amountCents,
       type,
@@ -491,8 +483,8 @@ export function IceBreakApp() {
           </button>
           <div className="profile-row">
             <div className="avatar">{profileInitials}</div>
-            <div className="profile-copy"><strong>{profileName}</strong><span>{user ? "Your student account" : "Workspace"}</span></div>
-            <button className="more-button" aria-label={user ? "Sign out" : "Account menu"} onClick={() => user ? void signOutUser() : chooseSection("settings")}>{user ? "↗" : "•••"}</button>
+            <div className="profile-copy"><strong>{profileName}</strong><span>{user ? "Your account" : "Workspace"}</span></div>
+            <button className="topbar-signin" style={{ marginLeft: "auto", whiteSpace: "nowrap" }} aria-label={user ? "Sign out" : "Account menu"} onClick={() => user ? void signOutUser() : chooseSection("settings")}>{user ? "Sign out" : "Settings"}</button>
           </div>
         </div>
       </aside>
@@ -628,7 +620,7 @@ export function IceBreakApp() {
           {section === "trends" && <section className="trends-grid"><article className="panel chart-panel"><div className="panel-heading"><div><h2>Spending over time</h2><p>Monthly totals from your recent activity.</p></div><button className="period-select">Last 6 months <span>⌄</span></button></div><div className="chart-legend"><span><i className="legend-spend" /> Spending</span><span><i className="legend-income" /> Income</span></div><div className="bar-chart"><div className="chart-axis"><span>$4k</span><span>$3k</span><span>$2k</span><span>$1k</span><span>$0</span></div><div className="chart-plot"><div className="chart-grid-lines"><i /><i /><i /><i /><i /></div>{[{m:"May",s:46,i:72},{m:"Jun",s:55,i:84},{m:"Jul",s:43,i:65},{m:"Aug",s:64,i:90},{m:"Sep",s:52,i:76},{m:"Oct",s:40,i:62}].map((item)=><div className="chart-month" key={item.m}><div className="chart-bars"><i style={{height:`${item.s}%`}}/><i style={{height:`${item.i}%`}}/></div><span>{item.m}</span></div>)}</div></div><div className="chart-callout"><span>✦</span><div><strong>Nice balance this month.</strong><p>You’ve spent {formatMoney(monthSpent)} so far, while keeping your categories on track.</p></div></div></article><article className="panel insight-panel"><div className="insight-spark">✦</div><span className="eyebrow">A LITTLE INSIGHT</span><h2>Your plan has a nice bit of breathing room.</h2><p>You’ve set aside {percentageTotal}% of your deposits. Keeping a portion flexible can help with the little surprises student life brings.</p><button className="text-link" onClick={() => chooseSection("categories")}>Review your plan <span>↗</span></button></article></section>}
 
           {section === "settings" && <section className="settings-grid">
-            <article className="panel settings-panel"><div className="panel-heading"><div><h2>Profile</h2><p>Basic account details.</p></div></div><div className="settings-profile"><div className="avatar avatar-large">{profileInitials}</div><div><strong>{profileName}</strong><span>{user ? "Student account" : "Guest"}</span></div></div><div className="settings-field"><span>Email</span><strong>{user?.email || "Sign in to add your email"}</strong></div><div className="settings-field"><span>Currency</span><strong>USD · US Dollar</strong></div>
+            <article className="panel settings-panel"><div className="panel-heading"><div><h2>Profile</h2><p>Basic account details.</p></div></div><div className="settings-profile"><div className="avatar avatar-large">{profileInitials}</div><div><strong>{profileName}</strong><span>{user ? "Account" : "Guest"}</span></div></div><div className="settings-field"><span>Email</span><strong>{user?.email || "Sign in to add your email"}</strong></div><div className="settings-field"><span>Currency</span><strong>USD · US Dollar</strong></div>
               <button disabled={linked === null} className="primary-button settings-connect" onClick={() => openModal("connect")}>{linked === null ? "Checking bank connection…" : linked ? "Bank connected · sync" : "Connect a bank"} <span>↗</span></button>
             </article>
             <article className="panel settings-panel"><div className="panel-heading"><div><h2>Privacy & security</h2><p>Your financial data belongs to you.</p></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>Private by default</strong><small>Only your account can read its budget; budget changes are validated by database functions and row-level security.</small></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>Bank details stay protected</strong><small>Plaid access tokens are server-side only and cannot be read by the client.</small></div></div><div className="security-row"><span className="security-check">✓</span><div><strong>30-minute idle sign-out</strong><small>You will be signed out after 30 minutes without activity.</small></div></div><button className="primary-button settings-connect" onClick={() => user ? void signOutUser() : (setAuthMode("signup"), openModal("signin"))}>{user ? "Sign out" : "Create your account"} <span>↗</span></button></article>
@@ -647,7 +639,7 @@ export function IceBreakApp() {
           <button className="primary-button modal-submit" onClick={removeItem}>Remove {removal.kind}</button>
           <button className="text-link" onClick={() => setModal(null)}>Cancel</button>
         </>}
-        {modal === "transaction" && <><span className="modal-kicker">BUDGET UPDATE</span><h2 id="modal-title">Add a transaction</h2><p className="modal-description">Keep your plan up to date, one step at a time.</p><form onSubmit={handleTransaction} className="modal-form"><label>What was it for?<input name="description" autoFocus placeholder="e.g. Coffee with a friend" maxLength={80} required /></label><div className="form-row"><label>Amount<input name="amount" inputMode="decimal" value={expenseDraft.amount} onChange={e => setExpenseDraft({ ...expenseDraft, amount: e.target.value })} placeholder="0.00" required /></label><label>Type<select name="type" value={expenseDraft.type} onChange={e => setExpenseDraft({ ...expenseDraft, type: e.target.value })}><option value="expense">Expense</option><option value="income">Income / deposit</option></select></label></div><label>Category<select name="categoryId" value={expenseDraft.categoryId} onChange={e => setExpenseDraft({ ...expenseDraft, categoryId: e.target.value })}><option value="available">Safe to Spend</option>{categories.map((category)=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>{exceedsBalance && <p role="alert" className="form-error">{expenseSource.name} has {formatMoney(expenseSource.balanceCents)} available. This expense would exceed it by {formatMoney(draftCents - expenseSource.balanceCents)}.</p>}{formError && <p role="alert" className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit" disabled={Boolean(exceedsBalance)}>Save transaction <span>↗</span></button></form></>}
+        {modal === "transaction" && <><span className="modal-kicker">BUDGET UPDATE</span><h2 id="modal-title">Add a transaction</h2><p className="modal-description">Keep your plan up to date, one step at a time.</p><form onSubmit={handleTransaction} className="modal-form"><label>Description (optional)<input name="description" autoFocus placeholder="e.g. Coffee with a friend" maxLength={80} /></label><div className="form-row"><label>Amount<input name="amount" inputMode="decimal" value={expenseDraft.amount} onChange={e => setExpenseDraft({ ...expenseDraft, amount: e.target.value })} placeholder="0.00" required /></label><label>Type<select name="type" value={expenseDraft.type} onChange={e => setExpenseDraft({ ...expenseDraft, type: e.target.value })}><option value="expense">Expense</option><option value="income">Income / deposit</option></select></label></div><label>Category<select name="categoryId" value={expenseDraft.categoryId} onChange={e => setExpenseDraft({ ...expenseDraft, categoryId: e.target.value })}><option value="available">Safe to Spend</option>{categories.map((category)=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>{exceedsBalance && <p role="alert" className="form-error">After saving, the balance for {expenseSource.name} will be {formatMoney(expenseSource.balanceCents - draftCents)}.</p>}{formError && <p role="alert" className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Save transaction <span>↗</span></button></form></>}
         {modal === "goal" && <><span className="modal-kicker">A THING TO LOOK FORWARD TO</span><h2 id="modal-title">Start a savings goal</h2><p className="modal-description">Give your next big thing a name and a number.</p><form onSubmit={handleGoal} className="modal-form"><label>Goal name<input name="name" autoFocus placeholder="e.g. New laptop" maxLength={50} required /></label><div className="form-row"><label>Target amount<input name="target" inputMode="decimal" placeholder="0.00" required /></label><label>Target date <span className="optional-label">optional</span><input name="due" type="date" min={new Date().toISOString().slice(0, 10)} max="9999-12-31" /></label></div>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Create goal <span>↗</span></button></form></>}
         {modal === "category" && <><span className="modal-kicker">MAKE YOUR PLAN YOURS</span><h2 id="modal-title">{editingCategory ? "Edit category" : "Add a category"}</h2><p className="modal-description">Choose a slice of each deposit for this part of your life.</p><form onSubmit={handleCategory} className="modal-form"><label>Category name<input name="name" defaultValue={editingCategory?.name} autoFocus placeholder="e.g. Textbooks" maxLength={40} required /></label><div className="form-row"><label>Percentage of income<input name="percentage" type="number" min="0" max="100" step="0.01" defaultValue={editingCategory?.targetPercent} placeholder="10" required /></label><label>Kind<select name="kind" defaultValue={editingCategory?.kind}><option value="spending">Spending</option><option value="savings">Savings</option></select></label></div><p className="form-helper">Currently allocated: {percentageTotal}% of 100%.</p>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">{editingCategory ? "Save category" : "Add category"} <span>↗</span></button></form></>}
         {modal === "contribution" && <><span className="modal-kicker">SMALL STEPS ADD UP</span><h2 id="modal-title">Add to your goal</h2><p className="modal-description">Move money from your savings category or Safe to Spend into this goal.</p><form onSubmit={handleContribution} className="modal-form"><label>Contribution amount<input name="amount" inputMode="decimal" placeholder="0.00" autoFocus required /></label>{formError && <p className="form-error">{formError}</p>}<button className="primary-button modal-submit" type="submit">Add contribution <span>↗</span></button></form></>}
