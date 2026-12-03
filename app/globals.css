@@ -43,8 +43,9 @@ button { cursor: pointer; }
 .sidebar-tip strong { color: #53685d; font-size: calc(12px + 2pt); }
 .profile-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 14px 3px 0; border-top: 1px solid #e5ebe5; }
 .avatar { width: 34px; height: 34px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 12px; background: #eedfd4; color: #9e694e; font-size: calc(10px + 2pt); font-weight: 700; letter-spacing: .2px; }
-.profile-copy { min-width: 0; display: grid; gap: 3px; }
-.profile-copy strong { color: #46574f; font-size: calc(12px + 2pt); }
+.profile-copy { flex: 1 1 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.profile-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #46574f; font-size: calc(12px + 2pt); }
+.profile-row > button { flex: 0 0 auto; }
 .profile-copy span { color: #99a29d; font-size: calc(10px + 2pt); }
 .more-button { margin-left: auto; border: 0; background: transparent; color: #929f97; letter-spacing: 2px; }
 
