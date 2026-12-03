@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
 import dynamic from "next/dynamic";
+import { createClient } from "@/lib/supabase/client";
 import { passwordHint } from "@/lib/password";
 import { useAuth } from "@/lib/auth-context";
 
@@ -20,6 +21,28 @@ export default function HomePage() {
       window.history.replaceState(null, "", "/");
     }
   }, []);
+  async function emailSignInLink(form: HTMLFormElement) {
+    if (busy) return;
+    const emailField = form.elements.namedItem("email") as HTMLInputElement;
+    if (!emailField.reportValidity()) return;
+    const client = createClient();
+    if (!client) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { error } = await client.auth.signInWithOtp({
+        email: emailField.value.trim(),
+        options: { shouldCreateUser: false, emailRedirectTo: window.location.origin },
+      });
+      if (error) throw error;
+      setNotice("Check your inbox for a fresh sign-in link. Open it in this browser.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to send the sign-in link. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -53,6 +76,7 @@ export default function HomePage() {
 {signup && <small id="password-rules">{passwordHint}</small>}
           {error && <p className="form-error" role="alert">{error}</p>}
           <button className="primary-button modal-submit" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
+          {!signup && <button type="button" className="text-link" disabled={busy} onClick={event => { const form = event.currentTarget.form; if (form) void emailSignInLink(form); }}>Email me a sign-in link</button>}
         </form>
         <button className="text-link" disabled={busy} onClick={() => {setSignup(!signup);setError("");setNotice("");}}>{signup ? "Already have an account? Sign in" : "New here? Create an account"}</button>
       </>}
