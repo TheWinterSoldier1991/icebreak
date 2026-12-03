@@ -28,7 +28,7 @@ type Transaction = {
 };
 type Goal = { id: string; name: string; targetCents: number; savedCents: number; due: string };
 type BudgetSnapshot = {
-  unallocatedCents: number;
+  unallocatedCents: number | null;
   bankConnected: boolean;
   categories: BudgetCategory[];
   goals: Goal[];
@@ -79,6 +79,7 @@ export function IceBreakApp() {
   const [categories, setCategories] = useState(initialCategories);
   const [transactions, setTransactions] = useState(initialTransactions);
   const [goals, setGoals] = useState(initialGoals);
+  const [balanceKnown, setBalanceKnown] = useState(false);
   const [unallocatedCents, setUnallocatedCents] = useState(0);
   const [modal, setModal] = useState<Modal>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -127,6 +128,8 @@ export function IceBreakApp() {
       setCategories(initialCategories);
       setTransactions(initialTransactions);
       setGoals(initialGoals);
+      setBalanceKnown(true);
+      setHasPlaidItem(null);
       setUnallocatedCents(0);
       setBankConnected(false);
       return;
@@ -139,7 +142,7 @@ export function IceBreakApp() {
 
     // The budget snapshot identifies live links; status includes test Items as well.
     void callPlaid<{ connected: boolean }>("status").then(status => {
-      if (!cancelled) setHasPlaidItem(previous => previous || status.connected);
+      if (!cancelled) { setHasPlaidItem(status.connected); refresh.current(); }
     }).catch(() => {
       if (!cancelled) setMessage("Couldn’t check your bank connection. Refresh to retry.");
     });
@@ -155,7 +158,8 @@ export function IceBreakApp() {
       }
       const snapshot: BudgetSnapshot = data;
       setMonthly(snapshot.monthly ?? []);
-      setUnallocatedCents(snapshot.unallocatedCents);
+      setBalanceKnown(snapshot.unallocatedCents != null);
+      setUnallocatedCents(snapshot.unallocatedCents ?? 0);
       setBankConnected(snapshot.bankConnected);
       setCategories(snapshot.categories);
       setGoals(snapshot.goals);
@@ -567,11 +571,9 @@ export function IceBreakApp() {
             <>
               <section className="overview-grid">
                 <article className="safe-card">
-                  <div className="safe-card-top"><span className="safe-label">SAFE TO SPEND</span><span className="safe-badge"><span>✦</span> {availableCents < 0 ? "Over budget" : "Looking good"}</span></div>
-                  <div className="safe-amount">{formatMoney(availableCents)}</div>
-                  <p className="safe-explainer">After your category plans, you have this much room to breathe.</p>
-                  <div className="safe-progress"><span style={{ width: `${Math.max(12, Math.min(100, Math.round(availableCents / Math.max(plannedCents, 1) * 100)))}%` }} /></div>
-                  <div className="safe-card-foot"><span>Available this month</span><span>{formatMoney(availableCents)} <i>↗</i></span></div>
+                  <div className="safe-card-top"><span className="safe-label">SAFE TO SPEND</span><span className="safe-badge"><span>✦</span> {!balanceKnown ? "Balance unavailable" : availableCents < 0 ? "Over budget" : "Looking good"}</span></div>
+                  <div className="safe-amount">{balanceKnown ? formatMoney(availableCents) : "—"}</div>
+                  <p className="safe-explainer">{balanceKnown ? "Checking funds left after category balances and savings goals, including manual budget entries." : "Sync a USD checking account to see your available funds."}</p>
                   <div className="safe-decoration safe-decoration-one" /><div className="safe-decoration safe-decoration-two" />
                 </article>
 
@@ -646,7 +648,7 @@ export function IceBreakApp() {
 
           {section === "categories" && <section className="panel full-panel"><div className="panel-heading"><div><h2>Category plan</h2><p>{percentageTotal}% of deposits allocated · {100 - percentageTotal}% left flexible</p></div><button className="primary-button small-primary" onClick={() => openModal("category")}>＋ Add category</button></div>
             <div className="category-total-strip"><span>Combined percentage</span><strong className={percentageTotal > 100 ? "danger-text" : ""}>{percentageTotal}% <small>/ 100%</small></strong><div className="category-total-track"><span style={{ width: `${Math.min(percentageTotal, 100)}%` }} /></div></div>
-            <div className="category-total-strip"><strong>Safe to Spend</strong><strong>{formatMoney(unallocatedCents)}</strong><span>{Number((100 - percentageTotal).toFixed(2))}% of each split deposit goes here.</span></div>
+            <div className="category-total-strip"><strong>Safe to Spend</strong><strong>{balanceKnown ? formatMoney(unallocatedCents) : "Balance unavailable"}</strong><span>{Number((100 - percentageTotal).toFixed(2))}% of each split deposit goes here.</span></div>
             <div className="all-category-list">{visibleCategories.map((category) => <div className="all-category-row" key={category.id}><div className="category-symbol" style={{ color: category.color, backgroundColor: `${category.color}18` }}>{category.icon}</div><div className="all-category-name"><strong>{category.name}</strong><span>{category.kind === "savings" ? "Savings envelope" : "Spending category"}</span></div><div className="all-category-percent">{category.targetPercent}%<small> of each deposit</small></div><div className="all-category-balance"><strong>{formatMoney(category.balanceCents)}</strong><small>remaining</small></div>
               <div className="budget-item-actions">
                 <button className="text-link" onClick={() => { openModal("category"); setEditingCategory(category); }}>Edit</button>
