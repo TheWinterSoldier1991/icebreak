@@ -64,9 +64,23 @@ Deno.serve(async (request) => {
 
   const admin = createClient(url, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
   try {
+    async function readChecking(accessToken: string) {
+      const { data } = await makePlaidClient().accountsGet({ access_token: accessToken });
+      const accounts = data.accounts.filter(a => a.type === "depository" && a.subtype === "checking" && a.balances.iso_currency_code === "USD");
+      const balances = accounts.map(a => a.balances.available ?? a.balances.current);
+      if (!balances.length || balances.some(value => value == null)) return null;
+      return balances.reduce<number>((total, value) => total + Math.round(value! * 100), 0);
+    }
     if (action === "status") {
-      const { data, error } = await admin.from("plaid_items").select("last_sync_at").eq("user_id", user.id).maybeSingle();
+      const { data, error } = await admin.from("plaid_items").select("last_sync_at,checking_cents,access_token,item_id").eq("user_id", user.id).maybeSingle();
       if (error) throw error;
+      if (data && data.checking_cents == null) {
+        const cents = await readChecking(data.access_token);
+        if (cents !== null) {
+          const { error } = await admin.from("plaid_items").update({ checking_cents: cents }).eq("user_id", user.id).eq("item_id", data.item_id);
+          if (error) throw error;
+        }
+      }
       return reply(200, { connected: Boolean(data), lastSyncAt: data?.last_sync_at ?? null });
     }
 
@@ -92,6 +106,7 @@ Deno.serve(async (request) => {
         access_token: result.data.access_token,
         item_id: result.data.item_id,
         cursor: null,
+        checking_cents: null,
         connected_at: new Date().toISOString(),
         last_sync_at: null,
       }, { onConflict: "user_id" });
@@ -153,6 +168,7 @@ Deno.serve(async (request) => {
     }
 
     const { error: cursorError } = await admin.from("plaid_items").update({
+      checking_cents: await readChecking(item.access_token),
       cursor: cursor ?? null,
       last_sync_at: new Date().toISOString(),
     }).eq("user_id", user.id);
