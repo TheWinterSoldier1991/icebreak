@@ -98,6 +98,7 @@ export function IceBreakApp() {
   const [removal, setRemoval] = useState<{ id: string; name: string; kind: "category" | "goal"; cents: number } | null>(null);
   const refresh = useRef<() => void>(() => {});
   const [expenseDraft, setExpenseDraft] = useState({ amount: "", type: "expense", categoryId: "available" });
+  const [addingPaycheck, setAddingPaycheck] = useState(false);
   const [syncingBank, setSyncingBank] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
 
@@ -248,13 +249,26 @@ export function IceBreakApp() {
     const amountCents = parseMoneyToCents(String(form.get("amount") ?? ""));
     const type = String(form.get("type")) as "income" | "expense";
     const categoryId = String(form.get("categoryId") ?? "available");
-    const directSavings = type === "income" && categoryId !== "available";
-    const confirmedMessage = directSavings ? "Deposit added to savings." : type === "income" ? "Deposit split across your categories." : "Transaction added to your budget.";
     const description = String(form.get("description") ?? "").trim();
     if (!amountCents) {
       setFormError("Enter an amount greater than zero with up to two decimal places.");
       return;
     }
+    await saveTransaction(amountCents, description, type, categoryId);
+  }
+
+  async function addDemoPaycheck() {
+    setAddingPaycheck(true);
+    try {
+      await saveTransaction(71000, "Demo paycheck", "income", "available", true);
+    } finally {
+      setAddingPaycheck(false);
+    }
+  }
+
+  async function saveTransaction(amountCents: number, description: string, type: "income" | "expense", categoryId: string, demoPaycheck = false) {
+    const directSavings = type === "income" && categoryId !== "available";
+    const confirmedMessage = demoPaycheck ? "$710 demo paycheck added and split by your category plan." : directSavings ? "Deposit added to savings." : type === "income" ? "Deposit split across your categories." : "Transaction added to your budget.";
 
     if (user) {
       try {
@@ -263,7 +277,9 @@ export function IceBreakApp() {
         setModal(null);
         setMessage(confirmedMessage);
       } catch (error) {
-        setFormError(error instanceof Error ? error.message : "Could not save this transaction.");
+        const message = error instanceof Error ? error.message : "Could not save this transaction.";
+        if (demoPaycheck) setMessage(message);
+        else setFormError(message);
       }
       return;
     }
@@ -533,6 +549,7 @@ export function IceBreakApp() {
               <h1>{heroTitle.title}</h1>
               <p>{heroTitle.subtitle}</p>
             </div>
+            {section === "overview" && <button className="connect-button" disabled={addingPaycheck} onClick={() => void addDemoPaycheck()}>{addingPaycheck ? "Adding paycheck…" : "Demo paycheck (+$710)"}</button>}
             {linked !== null && <button className="connect-button" onClick={() => openModal("connect")}>
               {linked ? "Sync bank" : "＋ Connect bank"}
             </button>}
