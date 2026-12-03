@@ -171,6 +171,14 @@ export function IceBreakApp() {
 
   const plaidHandler = usePlaidLink(modal === "connect" && bankConnected === false, async publicToken => {
     await callPlaid("exchange_public_token", { publicToken });
+    const { data, error } = await createClient()!.rpc("budget_snapshot", {}, { get: true });
+    if (error) throw error;
+    if (!data?.bankConnected) {
+      setMessage("Test connection completed. Connect a live bank to view your details.");
+      setModal(null);
+      refresh.current();
+      return;
+    }
     setBankConnected(true);
     await syncBankTransactions();
     refresh.current();
@@ -201,7 +209,7 @@ export function IceBreakApp() {
     { name: "Safe to Spend", balanceCents: unallocatedCents },
     ...categories,
   ].filter(item => item.balanceCents < 0);
-  const budgetAlert = overdrawn.map(item =>
+  const budgetAlert = !bankConnected ? "" : overdrawn.map(item =>
     item.name + " is over budget by " + formatMoney(-item.balanceCents) + "."
   ).join(" ");
   const expenseSource = expenseDraft.categoryId === "available"
@@ -468,7 +476,7 @@ export function IceBreakApp() {
         <nav className="side-nav" aria-label="Main navigation">
           {navItems.map((item) => (
             <button key={item.id} className={`nav-item ${section === item.id ? "nav-item-active" : ""}`} onClick={() => chooseSection(item.id)} aria-current={section === item.id ? "page" : undefined}>
-              <Icon>{item.icon}</Icon><span>{item.label}</span>{item.id === "activity" && <span className="nav-count">{transactions.length}</span>}
+              <Icon>{item.icon}</Icon><span>{item.label}</span>{item.id === "activity" && bankConnected && <span className="nav-count">{transactions.length}</span>}
             </button>
           ))}
         </nav>
@@ -517,7 +525,13 @@ export function IceBreakApp() {
           {budgetAlert && <p role="alert" className="form-error">{budgetAlert}</p>}
           {!user && <div className="demo-notice"><span className="notice-icon">i</span><span>{configured ? "Sample numbers are for preview only. Create an account to save your own budget." : "Demo mode is on. Configure Supabase to create an account and sync your budget."}</span><button onClick={() => { setAuthMode("signup"); openModal("signin"); }}>Set up account <span>↗</span></button></div>}
 
-          {section === "overview" && (
+          {section === "overview" && !bankConnected && (
+            <section className="panel full-panel" aria-live="polite">
+              <h2>{bankConnected === null ? "Checking your bank connection…" : "Connect your bank to view details"}</h2>
+              {bankConnected === false && <p>Your balances and recent activity will appear here after you connect a live bank account.</p>}
+            </section>
+          )}
+          {section === "overview" && bankConnected && (
             <>
               <section className="overview-grid">
                 <article className="safe-card">
