@@ -2,7 +2,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
-import { passwordHint } from "@/lib/password";
+import { isStrongPassword, passwordHint } from "@/lib/password";
 import { useAuth } from "@/lib/auth-context";
 
 const IceBreakApp = dynamic(() => import("@/components/icebreak-app").then(module => module.IceBreakApp));
@@ -13,15 +13,17 @@ export default function HomePage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [reset, setReset] = useState(false);
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
+    setReset(query.get("reset") === "1");
     const hash = new URLSearchParams(window.location.hash.slice(1));
     if (query.has("auth_error") || query.has("error") || hash.has("error")) {
-      setNotice("This confirmation link has expired, was already used, or was opened in a different browser. If your email is confirmed, sign in with the password you created. You do not need to create another account.");
+      setNotice("This email link could not be used. Request a fresh link and open only the newest email in the browser where you requested it.");
       window.history.replaceState(null, "", "/");
     }
   }, []);
-  async function emailSignInLink(form: HTMLFormElement) {
+  async function emailSignInLink(form: HTMLFormElement, recovery = false) {
     if (busy) return;
     const emailField = form.elements.namedItem("email") as HTMLInputElement;
     if (!emailField.reportValidity()) return;
@@ -31,12 +33,12 @@ export default function HomePage() {
     setError("");
     setNotice("");
     try {
-      const { error } = await client.auth.signInWithOtp({
+      const { error } = recovery ? await client.auth.resetPasswordForEmail(emailField.value.trim(), { redirectTo: window.location.origin + "/?reset=1" }) : await client.auth.signInWithOtp({
         email: emailField.value.trim(),
         options: { shouldCreateUser: false, emailRedirectTo: window.location.origin },
       });
       if (error) throw error;
-      setNotice("Check your inbox for a fresh sign-in link. Open it in this browser.");
+      setNotice("Open the newest email in this browser. Earlier links may have expired.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to send the sign-in link. Please try again.");
     } finally {
@@ -61,6 +63,32 @@ export default function HomePage() {
     } catch (e) { setError(e instanceof Error ? e.message : "Please try again."); }
     finally { setBusy(false); }
   }
+  if (ready && configured && user && reset) return <main className="panel">
+    <h1>Set a new password</h1>
+    <p>{user.email}</p>
+    <form className="modal-form" onSubmit={async event => {
+      event.preventDefault();
+      if (busy) return;
+      const password = String(new FormData(event.currentTarget).get("password") ?? "");
+      if (!isStrongPassword(password)) { setError(passwordHint); return; }
+      const client = createClient();
+      if (!client) return;
+      setBusy(true);
+      setError("");
+      try {
+        const { error } = await client.auth.updateUser({ password });
+        if (error) throw error;
+        window.history.replaceState(null, "", "/");
+        setReset(false);
+      } catch (err) { setError(err instanceof Error ? err.message : "Please try again."); }
+      finally { setBusy(false); }
+    }}>
+      <label>New password<input type="password" name="password" autoComplete="new-password" required minLength={8}/></label>
+      <small>{passwordHint}</small>
+      {error && <p role="alert">{error}</p>}
+      <button className="primary-button" disabled={busy}>Save password and continue</button>
+    </form>
+  </main>;
   if (ready && configured && user) return <IceBreakApp key={user.id} />;
   return <main style={{minHeight:"100dvh",display:"grid",placeItems:"center",padding:24,background:"#f7f8f4"}}>
     <section className="panel" style={{width:"100%",maxWidth:460,padding:32}} aria-labelledby="account-title">
@@ -77,6 +105,7 @@ export default function HomePage() {
           {error && <p className="form-error" role="alert">{error}</p>}
           <button className="primary-button modal-submit" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
           {!signup && <button type="button" className="text-link" disabled={busy} onClick={event => { const form = event.currentTarget.form; if (form) void emailSignInLink(form); }}>Email me a sign-in link</button>}
+          {!signup && <button type="button" className="text-link" disabled={busy} onClick={event => { const form = event.currentTarget.form; if (form) void emailSignInLink(form, true); }}>Forgot password?</button>}
         </form>
         <button className="text-link" disabled={busy} onClick={() => {setSignup(!signup);setError("");setNotice("");}}>{signup ? "Already have an account? Sign in" : "New here? Create an account"}</button>
       </>}
