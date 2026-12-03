@@ -27,6 +27,7 @@ export async function updateSession(request: NextRequest) {
   if (code && request.nextUrl.pathname === "/") {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     const destination = new URL("/", request.url);
+    if (!error && request.nextUrl.searchParams.get("reset") === "1") destination.searchParams.set("reset", "1");
     if (error) destination.searchParams.set("auth_error", "confirmation");
     const redirect = NextResponse.redirect(destination);
     response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
